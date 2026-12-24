@@ -142,6 +142,11 @@ cargo fmt --check
 # outputs: dist/amo-enc-web-linux-<arch>
 ```
 
+The repository does not track `web-dist/` or `target/`; `build.rs` writes a placeholder
+page if `web-dist/index.html` is missing so `cargo check` still works on a fresh clone.
+Building the frontend replaces the placeholder with the real UI, and `scripts/build.sh`
+always builds the frontend before compiling the release binary.
+
 `scripts/build.sh` builds the frontend first, then runs `cargo build --release`. Native-target
 builds use plain Cargo; cross builds use `cargo zigbuild` (installed via `zig` +
 `cargo-zigbuild`) and require the corresponding `rustup target`. The release profile uses
