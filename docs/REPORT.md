@@ -12,7 +12,7 @@ No Node, Python, Docker or shared libraries are needed on the target machine.
 | Artifact | Architecture | Target | Size | SHA-256 |
 |---|---|---|---|---|
 | `dist/amo-enc-web-linux-aarch64` | ARM64 (aarch64) | `aarch64-unknown-linux-musl` | 5,395,408 bytes (5.15 MiB) | `38941d4efe5c06a0447e27c9ea301ff3744e705cd1763b9bbcbdc1318c4ff5a9` |
-| `dist/amo-enc-web-linux-x86_64` | x86-64 (amd64) | `x86_64-unknown-linux-musl` | pending x86_64 build | pending |
+| `dist/amo-enc-web-linux-x86_64` | x86-64 (amd64) | `x86_64-unknown-linux-musl` | 5,390,072 bytes (5.14 MiB) | `9209d5143feb240ba8095122ffd365cac153bb253afb680bdfdaeb9d92acf6dd` |
 
 Build commands:
 
@@ -30,12 +30,22 @@ targets, and copies the executable to `dist/amo-enc-web-linux-<arch>`.
 Release profile: `opt-level = 3`, `lto = "thin"`, `codegen-units = 1`, `strip = true`,
 `panic = "abort"`.
 
-`file` output (aarch64):
+`file` output:
 
 ```
-ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV), statically linked,
-BuildID[sha1]=e8803a7f5e61e51156dc9a0122274a7f8cc1313b, stripped
+dist/amo-enc-web-linux-aarch64: ELF 64-bit LSB executable, ARM aarch64, version 1 (SYSV),
+  statically linked, BuildID[sha1]=e8803a7f5e61e51156dc9a0122274a7f8cc1313b, stripped
+dist/amo-enc-web-linux-x86_64:  ELF 64-bit LSB executable, x86-64, version 1 (SYSV),
+  statically linked, stripped
 ```
+
+The aarch64 binary was executed and passed the full smoke test on this host. The x86_64 binary
+is a statically linked x86-64 ELF and was checked structurally (embedded production `index.html`,
+`assets/index-BEXavVEU.js`, `--host` flag and version strings present); it could not be executed
+on the aarch64 build host without an x86-64 emulator. The GitHub Actions release workflow builds
+and smoke-tests both architectures natively on matching runners.
+
+`dist/SHA256SUMS` lists both checksums and can be verified with `cd dist && sha256sum -c SHA256SUMS`.
 
 ## Frontend
 
