@@ -5,6 +5,7 @@ function Toaster(props: ToasterProps) {
     <Sonner
       theme="dark"
       position="top-right"
+      mobileOffset={{ top: "calc(4rem + env(safe-area-inset-top))", right: 12, bottom: 16, left: 12 }}
       closeButton
       richColors
       toastOptions={{

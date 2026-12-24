@@ -5,7 +5,7 @@
 use amo_enc_web::auth;
 use amo_enc_web::config::{AuthConfig, Config, KdfConfig, SecurityConfig, ServerConfig};
 use amo_enc_web::crypto::engine::derive_master_key;
-use amo_enc_web::crypto::format::KdfParams;
+use amo_enc_web::crypto::format::{Algorithm, Header, KdfParams};
 use amo_enc_web::fs_service::AppState;
 use amo_enc_web::security::{LoginThrottle, SessionStore};
 use amo_enc_web::store::{self, Store};
@@ -102,7 +102,10 @@ impl TestApp {
                 no_store_media: true,
             },
             chunk_size,
+            algorithm: "xchacha20poly1305".into(),
         });
+        let config_path = data_dir.join("config.toml");
+        cfg.save(&config_path).unwrap();
         let store = Arc::new(Store::open(&data_dir.join("test.sqlite")).unwrap());
         let app = Arc::new(AppState {
             throttle: LoginThrottle::new(
@@ -114,6 +117,8 @@ impl TestApp {
             fs: amo_enc_web::fs_service::FsService::new(cfg.clone(), store.clone()),
             config: cfg,
             store,
+            algorithm: Mutex::new(Algorithm::XChaCha20Poly1305),
+            config_path: Some(config_path),
         });
         let router = web::build_router(app.clone());
         Self {
@@ -1625,4 +1630,231 @@ async fn large_file_encryption_and_random_access_streaming() {
     assert_eq!(restored.len(), total);
     assert_eq!(sha256_hex(&restored), digest);
     assert!(!t.root.join("large.bin.amo").exists());
+}
+
+#[tokio::test]
+async fn aes_gcm_web_algorithm_selection_jobs_streaming_and_persistence() {
+    let t = TestApp::new();
+    let cookie = t.session().await;
+
+    // Settings expose both supported algorithms and default to XChaCha20-Poly1305.
+    let resp = t.get("/api/settings", &cookie).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let settings = parse_json(&collect(resp).await);
+    assert_eq!(settings["algorithm"], "xchacha20poly1305");
+    let algos = settings["algorithms"].as_array().expect("algorithm list");
+    assert_eq!(algos.len(), 2);
+    assert_eq!(algos[0]["id"], "xchacha20poly1305");
+    assert_eq!(algos[0]["nonce_len"], 24);
+    assert_eq!(algos[0]["tag_len"], 16);
+    assert_eq!(algos[1]["id"], "aes-256-gcm");
+    assert_eq!(algos[1]["nonce_len"], 12);
+    assert_eq!(algos[1]["tag_len"], 16);
+
+    // Unknown algorithms are rejected with 400 and never saved.
+    let resp = t
+        .send(json_req(
+            "POST",
+            "/api/settings",
+            Some(&cookie),
+            &json!({ "algorithm": "rot13" }).to_string(),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        Config::load(&t.root.parent().unwrap().join("data/config.toml"))
+            .unwrap()
+            .encryption_algorithm()
+            .unwrap(),
+        Algorithm::XChaCha20Poly1305
+    );
+
+    // Select AES-256-GCM for new containers from the web API; it persists to
+    // config.toml and is reflected in subsequent GETs.
+    let resp = t
+        .send(json_req(
+            "POST",
+            "/api/settings",
+            Some(&cookie),
+            &json!({ "algorithm": "aes-256-gcm" }).to_string(),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(parse_json(&collect(resp).await)["algorithm"], "aes-256-gcm");
+    let config_path = t.root.parent().unwrap().join("data/config.toml");
+    let text = std::fs::read_to_string(&config_path).unwrap();
+    assert!(
+        text.contains("algorithm = \"aes-256-gcm\""),
+        "config was not persisted: {text}"
+    );
+    assert_eq!(
+        Config::load(&config_path)
+            .unwrap()
+            .encryption_algorithm()
+            .unwrap(),
+        Algorithm::Aes256Gcm
+    );
+
+    // Upload a multi-chunk file and encrypt it using the web-selected default.
+    let plain: Vec<u8> = pattern_bytes(3 * TEST_CHUNK as usize + 12_345, 0xAE5);
+    let resp = t.upload(&cookie, "", "aes-video.mp4", &plain).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "{}",
+        collect_text(resp).await
+    );
+    let job = t
+        .start_and_wait(&cookie, "encrypt", &["aes-video.mp4"])
+        .await;
+    assert_eq!(job["status"], "finished");
+    assert_eq!(job["succeeded"], 1);
+    assert_eq!(job["failed"], 0);
+    assert!(!t.root.join("aes-video.mp4").exists());
+    let container = std::fs::read(t.root.join("aes-video.mp4.amo")).unwrap();
+    let header_len = u32::from_le_bytes(container[8..12].try_into().unwrap()) as usize;
+    let header = Header::from_bytes(&container[12..12 + header_len]).unwrap();
+    assert_eq!(header.algo, "aes-256-gcm");
+    assert_eq!(header.nonce_len, Some(12));
+    assert_eq!(header.tag_len, Some(16));
+    assert_eq!(header.nonce_len_bytes(), 12);
+    assert_eq!(header.tag_len_bytes(), 16);
+    assert_eq!(header.size, plain.len() as u64);
+    assert_eq!(header.chunk_count(), 4);
+    assert_eq!(header.container_size(), container.len() as u64);
+    let header_text = String::from_utf8_lossy(&container[12..12 + header_len]).to_string();
+    assert!(header_text.contains("\"algo\":\"aes-256-gcm\""));
+
+    // Auto-detected decryption for full media, download and cross-chunk ranges.
+    let resp = t.get("/api/media/0/aes-video.mp4.amo", &cookie).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(hdr(&resp, "content-type"), "video/mp4");
+    assert_eq!(hdr(&resp, "content-length"), plain.len().to_string());
+    assert_eq!(collect(resp).await, plain);
+    let file_len = plain.len() as u64;
+    for (start, end) in [
+        (0u64, 127u64),
+        (TEST_CHUNK as u64 - 100, TEST_CHUNK as u64 + 7000),
+        (2 * TEST_CHUNK as u64, 2 * TEST_CHUNK as u64 + 99),
+        (file_len - 2000, file_len - 1),
+    ] {
+        let resp = t
+            .send(get_req(
+                "/api/media/0/aes-video.mp4.amo",
+                Some(&cookie),
+                Some(&format!("bytes={start}-{end}")),
+            ))
+            .await;
+        assert_range_bytes(
+            resp,
+            &plain[start as usize..=end as usize],
+            file_len,
+            start,
+            end,
+        )
+        .await;
+    }
+
+    // Tampering an AES chunk is caught by the streaming path.
+    let mut bad = container.clone();
+    bad[12 + header_len + 12 + 25] ^= 0x01;
+    std::fs::write(t.root.join("bad-aes.amo"), &bad).unwrap();
+    let resp = t.get("/api/media/0/bad-aes.amo", &cookie).await;
+    assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Per-job algorithm override works even when the saved default is AES:
+    // switch default back to XChaCha, then explicitly request AES for a file.
+    let resp = t
+        .send(json_req(
+            "POST",
+            "/api/settings",
+            Some(&cookie),
+            &json!({ "algorithm": "xchacha20poly1305" }).to_string(),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let default_plain: Vec<u8> = pattern_bytes(90_000, 0xD00D);
+    assert_eq!(
+        t.upload(&cookie, "", "default-xchacha.bin", &default_plain)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let job = t
+        .start_and_wait(&cookie, "encrypt", &["default-xchacha.bin"])
+        .await;
+    assert_eq!(job["succeeded"], 1);
+    let c = std::fs::read(t.root.join("default-xchacha.bin.amo")).unwrap();
+    let hlen = u32::from_le_bytes(c[8..12].try_into().unwrap()) as usize;
+    let h = Header::from_bytes(&c[12..12 + hlen]).unwrap();
+    assert_eq!(h.algo, "xchacha20poly1305");
+    assert_eq!(h.nonce_len, Some(24));
+    assert_eq!(h.tag_len, Some(16));
+    assert_eq!(h.nonce_len_bytes(), 24);
+    let resp = t.get("/api/media/0/default-xchacha.bin.amo", &cookie).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(collect(resp).await, default_plain);
+
+    let override_plain: Vec<u8> = pattern_bytes(180_000, 0x0F0F);
+    assert_eq!(
+        t.upload(&cookie, "", "override-aes.bin", &override_plain)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let resp = t
+        .send(json_req(
+            "POST",
+            "/api/jobs",
+            Some(&cookie),
+            &json!({
+                "kind": "encrypt",
+                "root": 0,
+                "paths": ["override-aes.bin"],
+                "algorithm": "aes-256-gcm"
+            })
+            .to_string(),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let started = parse_json(&collect(resp).await);
+    let job_id = started["job"].as_str().unwrap().to_string();
+    let job = t.wait_job(&cookie, &job_id).await;
+    assert_eq!(job["status"], "finished");
+    assert_eq!(job["succeeded"], 1);
+    let c = std::fs::read(t.root.join("override-aes.bin.amo")).unwrap();
+    let hlen = u32::from_le_bytes(c[8..12].try_into().unwrap()) as usize;
+    assert_eq!(
+        Header::from_bytes(&c[12..12 + hlen]).unwrap().algo,
+        "aes-256-gcm"
+    );
+    let resp = t.get("/api/download/0/override-aes.bin.amo", &cookie).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(collect(resp).await, override_plain);
+
+    // Invalid per-job algorithm is rejected before creating a job.
+    let resp = t
+        .send(json_req(
+            "POST",
+            "/api/jobs",
+            Some(&cookie),
+            &json!({
+                "kind": "encrypt",
+                "root": 0,
+                "paths": ["default-xchacha.bin.amo"],
+                "algorithm": "not-a-cipher"
+            })
+            .to_string(),
+        ))
+        .await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+
+    // Decryption job handles the AES container and restores exact plaintext.
+    let job = t
+        .start_and_wait(&cookie, "decrypt", &["aes-video.mp4.amo"])
+        .await;
+    assert_eq!(job["status"], "finished");
+    assert_eq!(job["succeeded"], 1);
+    assert_eq!(std::fs::read(t.root.join("aes-video.mp4")).unwrap(), plain);
+    assert!(!t.root.join("aes-video.mp4.amo").exists());
 }

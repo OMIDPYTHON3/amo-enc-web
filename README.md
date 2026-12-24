@@ -1,7 +1,7 @@
 # amo-enc-web
 
 A single-binary, self-hosted encrypted file manager. It encrypts files **in place** into
-`.amo` containers (XChaCha20-Poly1305, Argon2id), streams decrypted media directly from RAM
+`.amo` containers (XChaCha20-Poly1305 or AES-256-GCM, Argon2id), streams decrypted media directly from RAM
 with HTTP Range support, and serves a premium dark web UI embedded in the executable.
 
 No Node, Python, Docker or separate database server is needed in production. One executable
@@ -20,6 +20,10 @@ contains the HTTP server, the crypto engine, the SQLite metadata store and the c
 
 ## Features
 
+- **Two authenticated ciphers** — choose **XChaCha20-Poly1305** (default, 24-byte random nonce)
+  or **AES-256-GCM** (hardware accelerated, 12-byte random nonce) in the setup wizard, the web
+  Security page, or per job. The algorithm and nonce/tag metadata live in every `.amo` header,
+  so decryption auto-detects the cipher; existing XChaCha20-Poly1305 files remain readable.
 - **In-place encryption** — `movie.mkv` becomes `movie.mkv.amo` in the same directory, then the
   plaintext is removed. The container is written to a sibling temp file, fsynced, verified
   end-to-end (all chunks decrypted, SHA-256 compared), atomically renamed, and only then is the
@@ -35,8 +39,13 @@ contains the HTTP server, the crypto engine, the SQLite metadata store and the c
   with custom video controls (speed, volume, fullscreen, subtitles from `.vtt`/`.srt` or a local
   file), image zoom/pan/rotate gallery, audio player with speed control, PDF/text previews, plus
   Recovery and Security pages. All bundled — no external CDNs.
-- **First-run setup wizard** — configures data/config directory, allowed roots, KDF strength,
-  chunk size, master password, bind address/port, login credentials and security limits.
+- **First-run setup wizard** — configures data/config directory, allowed roots, encryption
+  algorithm, KDF strength, chunk size, master password, bind address/port, login credentials
+  and security limits.
+- **Hardened systemd installer** — `--systemd-on` installs the running binary, creates an
+  unprivileged `amo-enc-web` service user, writes a hardened unit and enables/starts it with
+  full rollback on failure; `--systemd-off` stops/disables it without ever deleting config,
+  encrypted data, binary or service user.
 - **Hardened defaults** — binds to `127.0.0.1:8000`; login and master-password throttling;
   HttpOnly + SameSite=Strict session cookies; CSRF header + same-origin check on every mutation;
   strict path sandbox that rejects traversal, absolute paths and symlinks; per-route body limits;
@@ -47,7 +56,7 @@ contains the HTTP server, the crypto engine, the SQLite metadata store and the c
 ### 1. Run the setup wizard
 
 ```sh
-# Linux aarch64 or x86_64 static musl binary
+# Linux aarch64 or x86_64 executable
 ./amo-enc-web --setup
 ```
 
@@ -56,8 +65,9 @@ The wizard asks for:
 1. **Data/config directory** (default `~/.amo-enc-web`; created if missing)
 2. **Allowed roots** — directories the app may access (blank finishes; if none are given,
    `<data>/files` is created and used). These are the *only* directories the app can touch.
-3. **Encryption** — Argon2id strength (Standard 64 MiB / 3 passes, High 256 MiB / 3, Fast
-   19 MiB / 2) and chunk size (1 MiB, 4 MiB, 256 KiB).
+3. **Encryption** — algorithm (XChaCha20-Poly1305 default, or AES-256-GCM), Argon2id strength
+   (Standard 64 MiB / 3 passes, High 256 MiB / 3, Fast 19 MiB / 2) and chunk size (1 MiB,
+   4 MiB, 256 KiB).
 4. **Master password** (min 8 characters, entered twice) — encrypts/decrypts files. Never stored.
 5. **Web server** — bind address (default `127.0.0.1`, non-loopback prints a warning) and port
    (default `8000`).
@@ -68,7 +78,7 @@ The wizard asks for:
 It writes `config.toml` (mode `0600`) and starts the server immediately:
 
 ```
-amo-enc-web 0.1.0
+amo-enc-web 0.2.0
   config : /root/.amo-enc-web/config.toml
   data   : /root/.amo-enc-web
   root   : /srv/files
@@ -92,6 +102,21 @@ To change the listen address or port without re-running the wizard:
 
 Non-loopback binds print a network-exposure warning at startup; put a TLS reverse proxy in
 front for any untrusted network.
+
+#### Run as a systemd service (optional)
+
+```sh
+sudo ./amo-enc-web --data-dir /var/lib/amo-enc-web --systemd-on
+```
+
+The interactive installer requires root, a live systemd host and an existing valid config,
+creates the dedicated `amo-enc-web` user, installs `/usr/local/bin/amo-enc-web` and a hardened
+`/etc/systemd/system/amo-enc-web.service`, enables it at boot, starts it and verifies it is
+active (rolling everything back on failure). `sudo ./amo-enc-web --data-dir /var/lib/amo-enc-web
+--systemd-off` stops and disables it, optionally removes the unit, and never deletes
+`config.toml`, encrypted files, app data, the binary or the service user. See
+[docs/CLI.md](docs/CLI.md#installing-as-a-systemd-service) for the full installation plan,
+permissions and hardening details.
 
 Then open `http://127.0.0.1:8000`, sign in with the web login, and unlock the vault with the
 master password. The master key lives only in server memory: a restart or **Lock vault** forgets
@@ -122,7 +147,8 @@ reference, running under a service manager, reverse-proxy/TLS notes and `curl` A
 - **Recovery** — lists leftover temp files from interrupted operations with their target names,
   lets you remove one or all of them; real files (including `.amo` containers) are never touched.
   After cleaning a leftover, retry the encryption/decryption from Files.
-- **Security** — session/vault status, lock controls and security configuration overview.
+- **Security** — session/vault status, lock controls, encryption algorithm selector for new
+  containers (persisted to `config.toml`) and security configuration overview.
 - **Dashboard** — live filesystem scan (encrypted vs. plain vs. incomplete counts and bytes),
   recent activity and quick actions.
 
@@ -171,13 +197,13 @@ upload, encryption, Range streaming, corruption handling, recovery and decryptio
 cargo test
 ```
 
-The suite has three layers (39 tests at the time of writing):
+The suite has three layers (63 tests at the time of writing):
 
 | Layer | File | What it covers |
 |---|---|---|
-| Unit (25 = 23 lib + 2 CLI) | `src/**` `#[cfg(test)]` | AEAD seal/open, AAD binding, KDF determinism, header format math, zeroized streaming reader, config round-trip and IPv6 bind formatting, CLI `--host`/`--p` parsing and loopback detection, sandbox path rules, session expiry, throttle, SQLite store, Range parser |
-| Crypto/ops integration (6) | `tests/crypto_ops.rs` | Full container round-trip and header fields, empty files, mode restoration, no-overwrite, wrong master password, header/nonce/tag/ciphertext/chunk-reorder tampering, temp cleanup, cache bounds, temp naming, verifier checks |
-| HTTP end-to-end (8) | `tests/integration.rs` | Real Axum router driven in-process: static assets + security headers, login/logout/lock/unlock, CSRF + Origin enforcement, rate limiting, upload conflicts/limits/body caps, traversal/symlink/name rules, recursive encrypt/decrypt jobs, Range `206`/`416`, locked vault `423`, header/chunk corruption (`422` and aborted streams), recovery listing/refusal/cleanup/retry, concurrent upload race, 24 concurrent Range reads, 40 MiB large-file encryption and random-access streaming |
+| Unit (44 = 41 lib + 3 CLI) | `src/**` `#[cfg(test)]` | XChaCha20-Poly1305 and AES-256-GCM seal/open + failure cases, AAD binding, KDF determinism, header metadata/algorithm dispatch and legacy-header defaults, zeroized streaming reader, config round-trip + algorithm validation + IPv6 bind formatting, systemd unit rendering/hardening/plan tests, CLI flag parsing and loopback detection, sandbox path rules, session expiry, throttle, SQLite store, Range parser |
+| Crypto/ops integration (10) | `tests/crypto_ops.rs` | Both ciphers: full container round-trip and header fields/metadata, empty files, mode restoration, no-overwrite, wrong master password, header/nonce/tag/ciphertext/chunk-reorder/trailing-bytes tampering, temp cleanup, cache bounds, temp naming, legacy XChaCha headers without nonce/tag metadata, verifier checks |
+| HTTP end-to-end (9) | `tests/integration.rs` | Real Axum router driven in-process: static assets + security headers, login/logout/lock/unlock, CSRF + Origin enforcement, rate limiting, upload conflicts/limits/body caps, traversal/symlink/name rules, recursive encrypt/decrypt jobs, Range `206`/`416`, locked vault `423`, header/chunk corruption (`422` and aborted streams), AES algorithm settings + persistence + per-job override + streaming, recovery listing/refusal/cleanup/retry, concurrent upload race, 24 concurrent Range reads, 40 MiB large-file encryption and random-access streaming |
 
 Tests use fast Argon2 parameters (19 MiB, 2 passes) and temporary directories; no network or
 external services are needed.
@@ -189,10 +215,13 @@ external services are needed.
   Argon2id PHC hash of `SHA-256("amo-enc-web/verifier/v1" ‖ master_key)`.
 - **Per-file key**: `HKDF-SHA256(ikm = master_key, salt = header.file_salt)` → 32 bytes. Every file
   has a fresh random 16-byte salt, so identical plaintexts never share keys or nonces.
-- **Chunks**: each chunk is sealed independently with XChaCha20-Poly1305 and a fresh random 24-byte
-  nonce. AAD = canonical JSON header bytes ‖ chunk index (`u64` little-endian), binding both the
-  metadata and the chunk position. GCM-style nonce reuse across chunks is avoided by random
-  XChaCha nonces (192-bit) plus independent chunk keys per file.
+- **Chunks**: each chunk is sealed independently with the algorithm recorded in its header —
+  XChaCha20-Poly1305 with a fresh random 24-byte nonce, or AES-256-GCM with a fresh random
+  12-byte nonce. AAD = canonical JSON header bytes ‖ chunk index (`u64` little-endian), binding
+  both the metadata and the chunk position. Every file gets an independent HKDF-derived key;
+  XChaCha uses 192-bit random nonces and AES-GCM uses 96-bit random nonces, so nonce reuse
+  across chunks/files is negligible. New headers record `algo`, `nonce_len` and `tag_len`;
+  legacy XChaCha headers without the length fields default to 24/16 and still decrypt.
 - **Login credential**: username + Argon2id PHC hash of the login password, both in `config.toml`;
   sessions are random 256-bit tokens held in memory, cookie `amo_session` (`HttpOnly`,
   `SameSite=Strict`, `Path=/`).

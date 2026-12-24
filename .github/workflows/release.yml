@@ -145,7 +145,7 @@ jobs:
             exit 1
           fi
           "$BIN" --version | tee /tmp/version.txt
-          grep -q 'amo-enc-web 0\.1\.0' /tmp/version.txt
+          grep -q 'amo-enc-web 0\.2\.0' /tmp/version.txt
           "$BIN" --help | tee /tmp/help.txt
           grep -q -- '--setup' /tmp/help.txt
           grep -q -- '--config' /tmp/help.txt

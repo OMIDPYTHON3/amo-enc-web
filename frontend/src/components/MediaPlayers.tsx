@@ -164,7 +164,7 @@ function SubtitleMenu({
           type="button"
           onClick={(e) => e.stopPropagation()}
           className={cn(
-            "grid size-8 place-items-center rounded-lg transition-colors hover:bg-white/15",
+            "grid size-11 place-items-center rounded-lg transition-colors hover:bg-white/15 lg:size-8",
             activeId ? "text-brand" : "text-white/85",
           )}
           aria-label="Subtitles"
@@ -367,6 +367,12 @@ export function VideoPlayer({ root, rel, title, subtitles }: { root: number; rel
         title={title}
         className={cn("w-full bg-black object-contain", fullscreen ? "h-dvh" : "aspect-video max-h-[76vh]")}
         onClick={() => {
+          // On touch screens a tap while the controls are hidden only reveals
+          // them; a second tap pauses/plays instead of toggling blindly.
+          if (playing && !controls) {
+            poke();
+            return;
+          }
           void togglePlay();
           poke();
         }}
@@ -398,16 +404,16 @@ export function VideoPlayer({ root, rel, title, subtitles }: { root: number; rel
 
       {/* Center play overlay */}
       {!playing && !error && (
-        <button
-          type="button"
-          onClick={() => void togglePlay()}
-          className="absolute inset-0 z-[5] grid place-items-center bg-gradient-to-t from-black/50 via-transparent to-black/20 transition-opacity"
-          aria-label="Play video"
-        >
-          <span className="grid size-16 place-items-center rounded-full border border-white/20 bg-black/50 text-white shadow-2xl backdrop-blur-md transition-transform hover:scale-105 sm:size-20">
-            <Play className="ml-1 size-8 fill-current" />
-          </span>
-        </button>
+        <div className="pointer-events-none absolute inset-0 z-[9] grid place-items-center bg-gradient-to-t from-black/40 via-transparent to-black/15 pb-20 sm:pb-4">
+          <button
+            type="button"
+            onClick={() => void togglePlay()}
+            className="pointer-events-auto grid size-14 place-items-center rounded-full border border-white/20 bg-black/55 text-white shadow-2xl backdrop-blur-md transition-transform hover:scale-105 active:scale-95 sm:size-20"
+            aria-label="Play video"
+          >
+            <Play className="ml-1 size-7 fill-current sm:size-8" />
+          </button>
+        </div>
       )}
 
       {waiting && playing && (
@@ -440,10 +446,11 @@ export function VideoPlayer({ root, rel, title, subtitles }: { root: number; rel
       {/* Controls */}
       <div
         className={cn(
-          "absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-3 pb-3 pt-12 transition-opacity duration-200 sm:px-4",
+          "absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-3 pb-2 pt-6 transition-opacity duration-200 sm:px-4 sm:pb-3 sm:pt-12",
           visible ? "opacity-100" : "pointer-events-none opacity-0",
         )}
         onClick={(e) => e.stopPropagation()}
+        onPointerDown={poke}
       >
         <input
           type="range"
@@ -457,28 +464,28 @@ export function VideoPlayer({ root, rel, title, subtitles }: { root: number; rel
             setTime(t);
           }}
           aria-label="Seek"
-          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-white/20 [accent-color:var(--brand)]"
+          className="h-7 w-full cursor-pointer appearance-none rounded-full border-y-[11px] border-transparent bg-clip-content [accent-color:var(--brand)] lg:h-6 lg:border-y-[9px]"
           style={{
             background: `linear-gradient(to right, var(--brand) 0%, var(--brand) ${progressPct}%, rgba(255,255,255,0.22) ${progressPct}%, rgba(255,255,255,0.22) 100%)`,
           }}
         />
-        <div className="mt-2 flex items-center gap-1 text-white sm:gap-1.5">
-          <button type="button" onClick={() => void togglePlay()} className="grid size-9 place-items-center rounded-lg transition-colors hover:bg-white/15" aria-label={playing ? "Pause" : "Play"}>
+        <div className="mt-2 flex items-center gap-0.5 text-white sm:gap-1.5">
+          <button type="button" onClick={() => void togglePlay()} className="grid size-11 shrink-0 place-items-center rounded-lg transition-colors hover:bg-white/15 lg:size-9" aria-label={playing ? "Pause" : "Play"}>
             {playing ? <Pause className="size-5 fill-current" /> : <Play className="size-5 fill-current" />}
           </button>
-          <button type="button" onClick={() => seekBy(-10)} className="hidden size-9 place-items-center rounded-lg transition-colors hover:bg-white/15 sm:grid" aria-label="Back 10 seconds" title="Back 10s (←)">
+          <button type="button" onClick={() => seekBy(-10)} className="hidden size-11 shrink-0 place-items-center rounded-lg transition-colors hover:bg-white/15 sm:grid lg:size-9" aria-label="Back 10 seconds" title="Back 10s (←)">
             <RotateCcw className="size-4.5" />
           </button>
-          <button type="button" onClick={() => seekBy(10)} className="hidden size-9 place-items-center rounded-lg transition-colors hover:bg-white/15 sm:grid" aria-label="Forward 10 seconds" title="Forward 10s (→)">
+          <button type="button" onClick={() => seekBy(10)} className="hidden size-11 shrink-0 place-items-center rounded-lg transition-colors hover:bg-white/15 sm:grid lg:size-9" aria-label="Forward 10 seconds" title="Forward 10s (→)">
             <RotateCw className="size-4.5" />
           </button>
-          <div className="ml-1 font-mono text-[11px] tabular-nums text-white/90 sm:text-xs">
+          <div className="ml-1 whitespace-nowrap font-mono text-[11px] tabular-nums text-white/90 sm:text-xs">
             {formatDuration(time || 0)} <span className="text-white/45">/</span> {duration > 0 ? formatDuration(duration) : "—"}
           </div>
 
           <div className="ml-auto flex items-center gap-0.5 sm:gap-1">
             <div className="hidden items-center gap-1 sm:flex">
-              <button type="button" onClick={toggleMute} className="grid size-9 place-items-center rounded-lg transition-colors hover:bg-white/15" aria-label={muted ? "Unmute" : "Mute"} title="Mute (M)">
+              <button type="button" onClick={toggleMute} className="grid size-11 shrink-0 place-items-center rounded-lg transition-colors hover:bg-white/15 lg:size-9" aria-label={muted ? "Unmute" : "Mute"} title="Mute (M)">
                 {muted || volume === 0 ? <VolumeX className="size-4.5" /> : <Volume2 className="size-4.5" />}
               </button>
               <input
@@ -489,13 +496,13 @@ export function VideoPlayer({ root, rel, title, subtitles }: { root: number; rel
                 value={muted ? 0 : volume}
                 onChange={(e) => changeVolume(Number(e.target.value))}
                 aria-label="Volume"
-                className="h-1 w-20 cursor-pointer accent-[var(--brand)]"
+                className="h-11 w-16 cursor-pointer accent-[var(--brand)] lg:h-9 lg:w-20"
               />
             </div>
 
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <button type="button" className="grid h-8 min-w-11 place-items-center rounded-lg px-2 text-xs font-semibold tabular-nums transition-colors hover:bg-white/15" aria-label="Playback speed" title="Playback speed">
+                <button type="button" className="grid h-11 min-w-11 shrink-0 place-items-center rounded-lg px-2 text-xs font-semibold tabular-nums transition-colors hover:bg-white/15 lg:h-8" aria-label="Playback speed" title="Playback speed">
                   {rate}x
                 </button>
               </DropdownMenuTrigger>
@@ -512,7 +519,7 @@ export function VideoPlayer({ root, rel, title, subtitles }: { root: number; rel
 
             <SubtitleMenu sub={sub} onLocalClick={() => sub.inputRef.current?.click()} />
 
-            <button type="button" onClick={toggleFullscreen} className="grid size-9 place-items-center rounded-lg transition-colors hover:bg-white/15" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title="Fullscreen (F)">
+            <button type="button" onClick={toggleFullscreen} className="grid size-11 shrink-0 place-items-center rounded-lg transition-colors hover:bg-white/15 lg:size-9" aria-label={fullscreen ? "Exit fullscreen" : "Fullscreen"} title="Fullscreen (F)">
               {fullscreen ? <Minimize className="size-4.5" /> : <Maximize className="size-4.5" />}
             </button>
           </div>
@@ -611,7 +618,7 @@ export function AudioPlayer({ root, rel, title }: { root: number; rel: string; t
   const progressPct = duration > 0 ? Math.min(100, (time / duration) * 100) : 0;
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-fuchsia-500/10 via-white/[0.02] to-sky-500/10 p-6 sm:p-10">
+    <div className="relative overflow-hidden rounded-2xl border border-white/10 bg-gradient-to-br from-fuchsia-500/10 via-white/[0.02] to-sky-500/10 p-5 sm:p-10">
       <div className="pointer-events-none absolute -top-24 left-1/2 h-56 w-56 -translate-x-1/2 rounded-full bg-fuchsia-500/20 blur-3xl" />
       <audio
         ref={audioRef}
@@ -646,7 +653,7 @@ export function AudioPlayer({ root, rel, title }: { root: number; rel: string; t
         <div className="relative grid size-36 place-items-center rounded-3xl border border-white/10 bg-gradient-to-br from-fuchsia-500/25 to-sky-500/20 shadow-2xl sm:size-44">
           <FileMusic className="size-16 text-fuchsia-200/90" strokeWidth={1.3} />
         </div>
-        <h2 className="mt-6 max-w-full truncate text-center text-lg font-medium" title={title}>
+        <h2 className="mt-6 max-w-full break-words text-center text-base font-medium sm:text-lg" title={title}>
           {title}
         </h2>
         {error ? (
@@ -668,7 +675,7 @@ export function AudioPlayer({ root, rel, title }: { root: number; rel: string; t
               setTime(t);
             }}
             aria-label="Seek"
-            className="h-2 w-full cursor-pointer appearance-none rounded-full [accent-color:var(--brand)]"
+            className="h-11 w-full cursor-pointer rounded-full bg-clip-content py-[18px] [accent-color:var(--brand)]"
             style={{
               background: `linear-gradient(to right, var(--brand) 0%, var(--brand) ${progressPct}%, rgba(255,255,255,0.16) ${progressPct}%, rgba(255,255,255,0.16) 100%)`,
             }}
@@ -717,7 +724,7 @@ export function AudioPlayer({ root, rel, title }: { root: number; rel: string; t
                   setMuted(a.muted);
                 }
               }}
-              className="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+              className="grid size-11 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground lg:size-8"
               aria-label={muted ? "Unmute" : "Mute"}
             >
               {muted || volume === 0 ? <VolumeX className="size-4.5" /> : <Volume2 className="size-4.5" />}
@@ -730,10 +737,10 @@ export function AudioPlayer({ root, rel, title }: { root: number; rel: string; t
               value={muted ? 0 : volume}
               onChange={(e) => changeVolume(Number(e.target.value))}
               aria-label="Volume"
-              className="h-1 w-28 cursor-pointer accent-[var(--brand)]"
+              className="h-11 w-24 cursor-pointer accent-[var(--brand)] sm:w-28 lg:h-9"
             />
           </div>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center justify-center gap-1">
             <span className="mr-1 text-[11px] uppercase tracking-wider text-muted-foreground">Speed</span>
             {RATES.map((r) => (
               <button
@@ -741,7 +748,7 @@ export function AudioPlayer({ root, rel, title }: { root: number; rel: string; t
                 type="button"
                 onClick={() => changeRate(r)}
                 className={cn(
-                  "rounded-md px-2 py-1 text-xs tabular-nums transition-colors",
+                  "min-h-11 min-w-11 rounded-lg px-2 py-2 text-xs tabular-nums transition-colors lg:min-h-8 lg:min-w-0 lg:rounded-md lg:py-1",
                   rate === r ? "bg-brand/15 font-semibold text-brand" : "text-muted-foreground hover:bg-white/5 hover:text-foreground",
                 )}
               >

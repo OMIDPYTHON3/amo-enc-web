@@ -192,14 +192,18 @@ function CheckBox({ checked, onToggle, className }: { checked: boolean; onToggle
       aria-label={checked ? "Deselect" : "Select"}
       aria-pressed={checked}
       className={cn(
-        "grid size-5 shrink-0 place-items-center rounded-md border transition-all",
-        checked
-          ? "border-brand bg-brand text-brand-foreground"
-          : "border-white/20 bg-black/30 text-transparent hover:border-white/40 group-hover:opacity-100",
+        "grid size-11 shrink-0 place-items-center rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-brand/50",
         className,
       )}
     >
-      <Check className="size-3.5" strokeWidth={3} />
+      <span
+        className={cn(
+          "grid size-5 place-items-center rounded-md border transition-all",
+          checked ? "border-brand bg-brand text-brand-foreground" : "border-white/25 bg-black/35 text-transparent group-hover:border-white/50",
+        )}
+      >
+        <Check className="size-3.5" strokeWidth={3} />
+      </span>
     </button>
   );
 }
@@ -844,7 +848,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
               onClick={() => setView("grid")}
               aria-label="Grid view"
               aria-pressed={view === "grid"}
-              className={cn("grid size-8 place-items-center rounded-md transition-colors", view === "grid" ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground")}
+              className={cn("grid size-11 place-items-center rounded-md transition-colors lg:size-9", view === "grid" ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground")}
             >
               <LayoutGrid className="size-4" />
             </button>
@@ -853,7 +857,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
               onClick={() => setView("list")}
               aria-label="List view"
               aria-pressed={view === "list"}
-              className={cn("grid size-8 place-items-center rounded-md transition-colors", view === "list" ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground")}
+              className={cn("grid size-11 place-items-center rounded-md transition-colors lg:size-9", view === "list" ? "bg-white/10 text-foreground" : "text-muted-foreground hover:text-foreground")}
             >
               <List className="size-4" />
             </button>
@@ -861,7 +865,12 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
 
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 border-white/10 bg-white/[0.02]">
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-white/10 bg-white/[0.02] lg:h-9"
+                aria-label={`Sort: ${SORT_LABELS[sortKey]} ${sortDir === "asc" ? "ascending" : "descending"}`}
+              >
                 <ArrowUpDown className="size-3.5" />
                 <span className="hidden sm:inline">{SORT_LABELS[sortKey]}</span>
                 <span className="text-muted-foreground">{sortDir === "asc" ? "↑" : "↓"}</span>
@@ -891,7 +900,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
           <Button
             variant="outline"
             size="icon"
-            className="size-9 border-white/10 bg-white/[0.02]"
+            className="border-white/10 bg-white/[0.02]"
             onClick={() => void refreshListing(true)}
             disabled={loading || !rootReady}
             aria-label="Refresh folder"
@@ -907,7 +916,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
         <div className="glass mt-4 flex flex-wrap items-center gap-2 rounded-2xl p-2">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="outline" size="sm" className="h-9 max-w-[13rem] gap-2 border-white/10 bg-black/25">
+              <Button variant="outline" size="sm" className="max-w-[13rem] gap-2 border-white/10 bg-black/25 lg:h-9">
                 <HardDrive className="size-3.5 shrink-0 text-brand" />
                 <span className="truncate">{currentRoot?.name ?? (rootProp === undefined ? "Loading…" : `root ${activeRoot}`)}</span>
                 <ChevronDown className="size-3.5 shrink-0 opacity-60" />
@@ -967,17 +976,17 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
               value={query}
               onChange={(ev) => setQuery(ev.target.value)}
               placeholder="Search this folder…"
-              className="h-9 border-white/10 bg-black/25 pl-9 pr-8"
+              className="h-11 border-white/10 bg-black/25 pl-9 pr-11 lg:h-9"
               aria-label="Search this folder"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="absolute right-2 top-1/2 grid size-6 -translate-y-1/2 place-items-center rounded-md text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                className="absolute right-0.5 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-lg text-muted-foreground hover:bg-white/5 hover:text-foreground"
                 aria-label="Clear search"
               >
-                <X className="size-3.5" />
+                <X className="size-4" />
               </button>
             )}
           </div>
@@ -989,7 +998,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
                 type="button"
                 onClick={() => setFilter(f.key)}
                 className={cn(
-                  "rounded-full border px-2.5 py-1 text-xs font-medium transition-colors",
+                  "inline-flex min-h-11 items-center rounded-full border px-3 py-2 text-xs font-medium transition-colors lg:min-h-0 lg:px-2.5 lg:py-1",
                   filter === f.key
                     ? "border-brand/35 bg-brand/15 text-brand"
                     : "border-white/8 bg-white/[0.02] text-muted-foreground hover:border-white/15 hover:text-foreground",
@@ -1001,10 +1010,18 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
           </div>
 
           <div className="ml-auto flex items-center gap-2">
-            <Button variant="outline" size="sm" className="h-9 border-white/10 bg-white/[0.02]" onClick={() => { setNewFolderName(""); setNewFolderOpen(true); }} disabled={!rootReady || dialogBusy}>
+            <Button
+              variant="outline"
+              size="sm"
+              className="min-w-11 border-white/10 bg-white/[0.02] lg:h-9"
+              onClick={() => { setNewFolderName(""); setNewFolderOpen(true); }}
+              disabled={!rootReady || dialogBusy}
+              aria-label="New folder"
+              title="New folder"
+            >
               <FolderPlus className="size-4" /> <span className="hidden sm:inline">New folder</span>
             </Button>
-            <Button variant="brand" size="sm" className="h-9" onClick={() => fileInputRef.current?.click()} disabled={!rootReady}>
+            <Button variant="brand" size="sm" className="lg:h-9" onClick={() => fileInputRef.current?.click()} disabled={!rootReady}>
               {uploadBusy ? <Loader2 className="size-4 animate-spin" /> : <Upload className="size-4" />}
               Upload
             </Button>
@@ -1077,17 +1094,17 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
           </span>
           <div className="mx-1 hidden h-4 w-px bg-white/10 sm:block" />
           {selectedEntries.some((e) => e.is_dir || e.kind === "plain") && (
-            <Button variant="ghost" size="sm" className="h-8 hover:bg-white/8" onClick={() => void startJob("encrypt", selectedEntries)} disabled={jobRunning}>
+            <Button variant="ghost" size="sm" className="hover:bg-white/8" onClick={() => void startJob("encrypt", selectedEntries)} disabled={jobRunning}>
               <Lock className="size-3.5" /> Encrypt
             </Button>
           )}
           {selectedEntries.some((e) => e.is_dir || e.kind === "encrypted") && (
-            <Button variant="ghost" size="sm" className="h-8 hover:bg-white/8" onClick={() => void startJob("decrypt", selectedEntries)} disabled={jobRunning}>
+            <Button variant="ghost" size="sm" className="hover:bg-white/8" onClick={() => void startJob("decrypt", selectedEntries)} disabled={jobRunning}>
               <Unlock className="size-3.5" /> Decrypt
             </Button>
           )}
           {selectedEntries.length === 1 && !selectedEntries[0].is_dir && selectedEntries[0].kind !== "incomplete" && selectedEntries[0].kind !== "symlink" && (
-            <Button variant="ghost" size="sm" className="h-8 hover:bg-white/8" onClick={() => downloadEntry(selectedEntries[0])}>
+            <Button variant="ghost" size="sm" className="hover:bg-white/8" onClick={() => downloadEntry(selectedEntries[0])}>
               <Download className="size-3.5" /> Download
             </Button>
           )}
@@ -1095,7 +1112,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
             <Button
               variant="ghost"
               size="sm"
-              className="h-8 hover:bg-white/8"
+              className="hover:bg-white/8"
               onClick={() => {
                 setRenameTarget(selectedEntries[0]);
                 setRenameName(selectedEntries[0].name);
@@ -1107,13 +1124,13 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
           <Button
             variant="ghost"
             size="sm"
-            className="h-8 text-red-200 hover:bg-red-500/15 hover:text-red-100"
+            className="text-red-200 hover:bg-red-500/15 hover:text-red-100"
             onClick={() => setDeleteTargets(selectedEntries)}
             disabled={dialogBusy}
           >
             <Trash2 className="size-3.5" /> Delete
           </Button>
-          <Button variant="ghost" size="sm" className="ml-auto h-8 text-muted-foreground hover:bg-white/5" onClick={() => setSelected(new Set())}>
+          <Button variant="ghost" size="sm" className="ml-auto text-muted-foreground hover:bg-white/5" onClick={() => setSelected(new Set())}>
             <X className="size-3.5" /> Clear
           </Button>
         </div>
@@ -1232,7 +1249,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
                         ) : (
                           <Thumb root={activeRoot} e={e} />
                         )}
-                        <CheckBox checked={isSel} onToggle={(ev) => toggleChecked(e, ev)} className={cn("absolute left-2 top-2", isSel ? "opacity-100" : "opacity-0")} />
+                        <CheckBox checked={isSel} onToggle={(ev) => toggleChecked(e, ev)} className="absolute left-1 top-1 z-[1]" />
                         {e.kind === "encrypted" && (
                           <span className="absolute right-2 top-2 flex items-center gap-1 rounded-md border border-brand/25 bg-black/60 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-brand backdrop-blur">
                             <Lock className="size-3" /> AMO
@@ -1266,7 +1283,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
                               type="button"
                               onClick={(ev) => ev.stopPropagation()}
                               onDoubleClick={(ev) => ev.stopPropagation()}
-                              className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 transition-all hover:bg-white/10 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+                              className="grid size-11 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground lg:size-7"
                               aria-label="More actions"
                             >
                               <MoreHorizontal className="size-4" />
@@ -1308,7 +1325,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
                       )}
                     >
                       <div className="flex min-w-0 items-center gap-3">
-                        <CheckBox checked={isSel} onToggle={(ev) => toggleChecked(e, ev)} className={isSel ? "opacity-100" : "opacity-0 md:opacity-0"} />
+                        <CheckBox checked={isSel} onToggle={(ev) => toggleChecked(e, ev)} className="-ml-1" />
                         <div className={cn("grid size-8 shrink-0 place-items-center rounded-lg", toneOf(e))}>
                           <EntryGlyph e={e} className="size-4" />
                         </div>
@@ -1349,7 +1366,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
                               type="button"
                               onClick={(ev) => ev.stopPropagation()}
                               onDoubleClick={(ev) => ev.stopPropagation()}
-                              className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 transition-all hover:bg-white/10 hover:text-foreground focus-visible:opacity-100 group-hover:opacity-100 data-[state=open]:opacity-100"
+                              className="grid size-11 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground lg:size-7"
                               aria-label="More actions"
                             >
                               <MoreHorizontal className="size-4" />
@@ -1370,7 +1387,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
 
       {/* Upload progress panel */}
       {uploads.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-40 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-white/10 bg-[oklch(0.17_0.01_165)]/95 shadow-2xl backdrop-blur-xl animate-in fade-in-0 slide-in-from-bottom-2 duration-200">
+        <div className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 w-[min(22rem,calc(100vw-2rem))] overflow-hidden rounded-2xl border border-white/10 bg-[oklch(0.17_0.01_165)]/95 shadow-2xl backdrop-blur-xl animate-in fade-in-0 slide-in-from-bottom-2 duration-200">
           <div className="flex items-center gap-2 border-b border-white/[0.06] px-3.5 py-2.5">
             <Upload className="size-4 text-brand" />
             <span className="text-sm font-medium">{uploadBusy ? "Uploading…" : "Uploads"}</span>
@@ -1381,7 +1398,7 @@ export function FilesPage({ root: rootProp, path = "" }: { root?: number; path?:
               <button
                 type="button"
                 onClick={() => setUploads((prev) => prev.filter((u) => u.status === "error"))}
-                className="grid size-6 place-items-center rounded-md text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                className="-my-2 grid size-11 place-items-center rounded-lg text-muted-foreground hover:bg-white/5 hover:text-foreground"
                 aria-label="Dismiss finished uploads"
               >
                 <X className="size-3.5" />

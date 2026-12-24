@@ -10,11 +10,13 @@ amo-enc-web [OPTIONS]
 |---|---|
 | `--setup` | Run the first-run setup wizard again and rewrite `config.toml`. With an existing config this generates a **new KDF salt and master verifier**; existing `.amo` files encrypted under the old config become unreadable (decrypt them first or back up the old `config.toml`). |
 | `--config` | Print the path of `config.toml` that would be used and exit. |
+| `--systemd-on` | Interactive installer for a hardened systemd service. Requires root, a live systemd host (`systemctl`), an existing valid `config.toml` (`--data-dir` selects it), and `useradd` or `adduser`. Installs the current executable to `/usr/local/bin/amo-enc-web`, creates the dedicated unprivileged `amo-enc-web` user if needed, hands the config (`0600`), data directory and allowed roots to that user, writes `/etc/systemd/system/amo-enc-web.service`, reloads systemd, enables at boot, starts it and verifies it stays active. Every step is rolled back if installation or startup fails. Never runs the service as root. |
+| `--systemd-off` | Interactive uninstaller. Stops and disables `amo-enc-web.service`, optionally removes the unit after a second confirmation, and reloads systemd. Idempotent when not installed. Never deletes `config.toml`, encrypted files, app data, the installed binary or the service user. |
 | `--data-dir DIR` | Directory holding `config.toml` and the SQLite database. Overrides `$AMO_DATA_DIR` and the default. During `serve`, also overrides `data_dir` from `config.toml`. |
 | `--host ADDR` | Bind address for this run (alias `--bind`). Overrides `server.bind` from `config.toml`. Non-loopback addresses print a warning. With `--setup`, pre-fills the wizard's bind prompt. |
 | `-p`, `--p PORT` | TCP port for this run (aliases `--port`, `-p`). Overrides `server.port` from `config.toml`. With `--setup`, pre-fills the wizard's port prompt. |
 | `-h`, `--help` | Show help and exit. |
-| `-V`, `--version` | Print `amo-enc-web 0.1.0` and exit. |
+| `-V`, `--version` | Print `amo-enc-web 0.2.0` and exit. |
 
 If no `config.toml` exists at the resolved path, the wizard runs automatically even
 without `--setup`.
@@ -56,30 +58,62 @@ Startup prints the config path, data dir, allowed roots, web URL and locked stat
 job progress are memory-only: after a restart you log in and unlock again, and running
 jobs are gone (any temp files they left are shown on Recovery).
 
-Example systemd unit:
+### Installing as a systemd service
 
-```ini
-[Unit]
-Description=amo-enc-web encrypted file manager
-After=network.target
+Prepare the vault with the setup wizard (or an existing config) first, then install the
+service from the same binary you want installed:
 
-[Service]
-User=amo
-ExecStart=/usr/local/bin/amo-enc-web --data-dir /var/lib/amo-enc-web
-Restart=on-failure
-NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=/var/lib/amo-enc-web /srv/files
-PrivateTmp=true
-# Uncomment to prevent plaintext from being written to swap:
-# MemorySwapMax=0
-
-[Install]
-WantedBy=multi-user.target
+```sh
+sudo ./amo-enc-web --data-dir /var/lib/amo-enc-web --setup
+sudo ./amo-enc-web --data-dir /var/lib/amo-enc-web --systemd-on
 ```
 
-Keep `config.toml` owned by the service user with mode `0600` (the wizard creates it that
-way).
+`--systemd-on` is interactive: it validates that you are root, that systemd is live, that
+`systemctl` exists and that the selected `config.toml` is valid, prints the install plan
+(binary, config, data directory, allowed roots, port, existing/new service user) and waits
+for confirmation. It then performs the installation with rollback on any failure:
+
+- installs the executable at `/usr/local/bin/amo-enc-web` (raw file, mode `0755`);
+- creates the dedicated unprivileged system user/group `amo-enc-web` when missing;
+- changes ownership of `config.toml` (mode `0600`), the data directory and each allowed
+  root to `amo-enc-web` so the service can read/write its vault;
+- writes a hardened unit to `/etc/systemd/system/amo-enc-web.service` using
+  `User=amo-enc-web`, `WorkingDirectory=<data dir>`, `Environment="AMO_DATA_DIR=<config dir>"`,
+  `ExecStart=/usr/local/bin/amo-enc-web`, `Restart=on-failure`, `NoNewPrivileges=true`,
+  `ProtectSystem=strict`, a restricted syscall/address-family set, `UMask=0077`,
+  `CapabilityBoundingSet=` (plus only `CAP_NET_BIND_SERVICE` when the configured port is
+  below 1024), and `ReadWritePaths=` limited to the data dir and allowed roots.
+  `ProtectHome=true`/`PrivateTmp=true` are relaxed only when a configured path lives there;
+- runs `systemctl daemon-reload`, `systemctl enable amo-enc-web.service` and
+  `systemctl start amo-enc-web.service`, then waits until `systemctl is-active` reports
+  `active`. If any step fails, all changes are rolled back.
+
+The unit contains no secrets and never runs as root. Re-running `--systemd-on` is safe and
+regenerates the unit; if the service is already running from the installed binary, the
+installer keeps that binary.
+
+Manage and inspect it with normal systemd tools:
+
+```sh
+sudo systemctl status amo-enc-web
+sudo systemctl restart amo-enc-web
+sudo journalctl -u amo-enc-web -f
+```
+
+To uninstall:
+
+```sh
+sudo ./amo-enc-web --data-dir /var/lib/amo-enc-web --systemd-off
+```
+
+`--systemd-off` stops and disables the service, asks once to confirm, then asks separately
+whether to remove `/etc/systemd/system/amo-enc-web.service` and reload systemd. It never
+deletes `config.toml`, encrypted data, app data, the installed binary or the
+`amo-enc-web` service user, and is a no-op if the service is not installed.
+
+> Keep `config.toml` owned by the service user with mode `0600` (the wizard creates it that
+> way, and the installer sets it). If you prefer a hand-written unit, make sure its
+> `User=`, `AMO_DATA_DIR=` and `ReadWritePaths=` match your config and allowed roots.
 
 ## Setup wizard
 
@@ -91,6 +125,9 @@ disable terminal echo when stdin is a TTY). Prompts, in order, with defaults:
 2. **Allowed root directories** — one per line, blank to finish. Each must already
    exist and is canonicalized. If none are given, `<data>/files` is created and used.
 3. **Encryption**
+   - Algorithm: `1` XChaCha20-Poly1305 — default; `2` AES-256-GCM. Stored as
+     `algorithm` in `config.toml` and used for new containers; existing `.amo` files are
+     always decrypted according to the algorithm recorded in their own header.
    - Key derivation strength: `1` Standard (64 MiB, 3 passes) — default; `2` High
      (256 MiB, 3 passes); `3` Fast (19 MiB, 2 passes).
    - Chunk size: `1` 1 MiB — default; `2` 4 MiB; `3` 256 KiB.
@@ -141,6 +178,7 @@ salt = "<32 hex chars>"
 master_verifier = "$argon2id$v=19$m=19456,t=2,p=1$..."
 
 chunk_size = 1048576   # 1 MiB, used for new containers
+algorithm = "xchacha20poly1305"  # or "aes-256-gcm"; used for new containers only
 
 [security]
 max_upload_bytes = 4294967296   # 4 GiB
@@ -162,6 +200,11 @@ no_store_media = true
   the verifier.
 - `chunk_size` — 65536 … 16777216, power of two recommended; affects only new
   containers (existing containers carry their own chunk size in the header).
+- `algorithm` — default AEAD for new containers: `xchacha20poly1305` (default when the
+  field is absent, so existing configs are unchanged) or `aes-256-gcm`. Existing `.amo`
+  files carry their own algorithm id and never depend on this setting. The web UI
+  Security page can change this value and persists it to `config.toml`; per-job overrides
+  are also available through `/api/jobs`.
 - `security.max_upload_bytes` — enforced per uploaded file in the handler; the multipart
   body limit adds 1 MiB of framing allowance.
 - `security.no_store_media` — when true (default), media/download responses carry
@@ -207,13 +250,15 @@ cookies on same-origin `<video>`/`<img>` requests.
 
 | Method & path | Auth | Description |
 |---|---|---|
+| `GET /api/settings` | session | `{ "algorithm": "xchacha20poly1305"\|"aes-256-gcm", "algorithms": [{ "id", "name", "nonce_len", "tag_len", "description" }, ...] }`. Shows the default cipher for new containers. |
+| `POST /api/settings` | session | `{ "algorithm": "xchacha20poly1305"\|"aes-256-gcm" }` — validates the id, persists it to `config.toml`, updates the running default, records an activity entry and returns the same shape as `GET`. Unknown ids → `400`. Existing containers are unaffected. |
 | `GET /api/roots` | session | `[{ "index": 0, "name": "files", "path": "/srv/files" }]` |
 | `GET /api/list?root=0&path=sub` | session | Directory listing: `{ root, root_name, parent, rel, entries }`; each entry `{ rel, name, is_dir, size, mime, kind, original_name, modified, encrypted }`, `kind` ∈ `directory`, `plain`, `encrypted`, `incomplete`, `symlink`. |
 | `POST /api/mkdir` | session | `{ root, path }` — creates a directory (and intermediate directories inside the sandbox). |
 | `POST /api/rename` | session | `{ root, path, new_name }` — same parent directory; refuses existing targets (`409`). |
 | `POST /api/delete` | session | `{ root, path }` — recursive for directories (symlinks inside are unlinked, not followed); refuses the root itself (`400`). |
 | `POST /api/upload?root=0&path=dir` | session | `multipart/form-data`; the first part with a filename is stored. Refuses existing names (`409`), unsafe filenames (`400`), over `max_upload_bytes` (`413`). Returns `{ ok: true, files: [{ path, size }] }`. Does not overwrite. |
-| `POST /api/jobs` | session (+ unlocked for encrypt/decrypt) | `{ "kind": "encrypt"\|"decrypt", "root": 0, "paths": ["a", "dir", ...] }` → `{ job, total }`. Directories are expanded recursively (symlinks skipped, temp files ignored, only matching-kind files targeted). Empty target set → `400` `nothing to process`. |
+| `POST /api/jobs` | session (+ unlocked for encrypt/decrypt) | `{ "kind": "encrypt"\|"decrypt", "root": 0, "paths": ["a", "dir", ...], "algorithm"?: "xchacha20poly1305"\|"aes-256-gcm" }` → `{ job, total }`. Directories are expanded recursively (symlinks skipped, temp files ignored, only matching-kind files targeted). Empty target set → `400` `nothing to process`. For encryption, omitted `algorithm` uses the current default; an explicit value overrides it for that job. Decryption always detects the cipher from each `.amo` header. Unknown algorithm ids → `400`. |
 | `GET /api/jobs/{id}` | session | `{ id, kind, status: "running"\|"finished"\|"cancelled", done, total, current, errors, succeeded, failed }`; unknown → `404`. |
 | `POST /api/jobs/{id}/cancel` | session | Requests cooperative cancellation; unknown id is a no-op `200`. |
 | `GET /api/stats` | session | `{ stats: { total, encrypted, plain, incomplete, encrypted_bytes, plain_bytes, total_bytes }, unlocked, roots }` from a live filesystem scan. |

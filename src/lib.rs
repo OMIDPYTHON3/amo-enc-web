@@ -13,4 +13,5 @@ pub mod fs_service;
 pub mod security;
 pub mod setup;
 pub mod store;
+pub mod systemd;
 pub mod web;

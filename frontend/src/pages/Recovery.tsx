@@ -202,7 +202,7 @@ export function RecoveryPage() {
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-mono text-sm">{l.name}</span>
+                      <div className="min-w-0 max-w-full break-all font-mono text-sm" title={l.name}>{l.name}</div>
                         <Badge variant="outline" className="border-amber-400/25 bg-amber-400/10 text-[10px] text-amber-200">
                           {kindLabel(l.kind)}
                         </Badge>

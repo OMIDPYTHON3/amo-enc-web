@@ -4,7 +4,7 @@
 
 use crate::config::Config;
 use crate::crypto::engine::SecretKey;
-use crate::crypto::format::ENC_EXT;
+use crate::crypto::format::{Algorithm, ENC_EXT};
 use crate::crypto::ops::{self, FileKind};
 use crate::security::{PathError, Sandbox};
 use serde::Serialize;
@@ -307,6 +307,10 @@ pub struct AppState {
     pub throttle: crate::security::LoginThrottle,
     pub key: std::sync::Mutex<Option<Arc<SecretKey>>>,
     pub fs: FsService,
+    /// Default encryption algorithm for new containers (editable from the web UI).
+    pub algorithm: std::sync::Mutex<Algorithm>,
+    /// `config.toml` location when the state is attached to a real config file.
+    pub config_path: Option<PathBuf>,
 }
 
 /// Classify a regular file by name and magic.

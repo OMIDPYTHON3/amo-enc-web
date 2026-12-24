@@ -12,8 +12,9 @@ import {
   ShieldCheck,
   UserRound,
 } from "lucide-react";
-import { api, type AuthStatus, type RootInfo } from "@/lib/api";
+import { api, ApiError, type AuthStatus, type RootInfo, type SettingsResponse } from "@/lib/api";
 import { filesHash } from "@/lib/router";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
@@ -41,6 +42,10 @@ export function SecurityPage({
 }) {
   const [roots, setRoots] = useState<RootInfo[] | null>(null);
   const [unlocked, setUnlocked] = useState<boolean | null>(null);
+  const [settings, setSettings] = useState<SettingsResponse | null>(null);
+  const [savingAlgorithm, setSavingAlgorithm] = useState<string | null>(null);
+  const [savedAlgorithm, setSavedAlgorithm] = useState<string | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,10 +59,38 @@ export function SecurityPage({
       .catch(() => {
         if (!cancelled) setRoots([]);
       });
+    api
+      .settings()
+      .then((s) => {
+        if (!cancelled) setSettings(s);
+      })
+      .catch((e) => {
+        if (!cancelled) {
+          setSettingsError(e instanceof ApiError ? e.message : "Could not load encryption settings");
+        }
+      });
     return () => {
       cancelled = true;
     };
   }, []);
+
+  const currentAlgorithm = settings?.algorithms.find((a) => a.id === settings.algorithm);
+
+  async function chooseAlgorithm(id: string) {
+    if (!settings || settings.algorithm === id || savingAlgorithm) return;
+    setSavingAlgorithm(id);
+    setSettingsError(null);
+    setSavedAlgorithm(null);
+    try {
+      const next = await api.updateSettings(id);
+      setSettings(next);
+      setSavedAlgorithm(next.algorithm);
+    } catch (e) {
+      setSettingsError(e instanceof ApiError ? e.message : "Could not save the encryption algorithm");
+    } finally {
+      setSavingAlgorithm(null);
+    }
+  }
 
   return (
     <div className="mx-auto w-full max-w-5xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
@@ -109,11 +142,77 @@ export function SecurityPage({
             <CardDescription>Algorithms used for files and credentials.</CardDescription>
           </CardHeader>
           <CardContent className="divide-y divide-white/5">
-            <Row icon={<Lock className="size-4" />} label="File encryption" value={<span className="font-mono text-xs">XChaCha20-Poly1305 · 24-byte random nonce per chunk · per-chunk AAD</span>} />
+            <Row
+              icon={<Lock className="size-4" />}
+              label="File encryption"
+              value={
+                <span className="font-mono text-xs">
+                  {currentAlgorithm
+                    ? `${currentAlgorithm.name} · ${currentAlgorithm.nonce_len}-byte random nonce per chunk · per-chunk AAD`
+                    : "XChaCha20-Poly1305 or AES-256-GCM · auto-detected from each file header"}
+                </span>
+              }
+            />
             <Row icon={<KeyRound className="size-4" />} label="Key derivation" value={<span className="font-mono text-xs">Argon2id (master key) → HKDF-SHA256 (per-file key)</span>} />
             <Row icon={<ShieldCheck className="size-4" />} label="Credential hashing" value="Argon2id PHC hashes for the web login and the master-password verifier. No plaintext passwords or keys are stored." />
             <Row icon={<Cpu className="size-4" />} label="Decryption model" value="Chunks are authenticated and decrypted on demand in RAM. No plaintext copies are written for viewing or streaming." />
             <Row icon={<Server className="size-4" />} label="Transport" value="HTTP is fine on localhost. For LAN exposure put the server behind an HTTPS reverse proxy (or an SSH tunnel)." />
+            <div className="pt-4">
+              <div className="text-xs uppercase tracking-wider text-muted-foreground">Default for new files</div>
+              <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                Used for new .amo containers encrypted from this web UI. Existing files keep the cipher recorded in their header and decrypt automatically.
+              </p>
+              {settings ? (
+                <div className="mt-3 grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Default encryption algorithm">
+                  {settings.algorithms.map((algo) => {
+                    const active = settings.algorithm === algo.id;
+                    const saving = savingAlgorithm === algo.id;
+                    return (
+                      <button
+                        key={algo.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        disabled={savingAlgorithm !== null}
+                        onClick={() => void chooseAlgorithm(algo.id)}
+                        className={cn(
+                          "min-h-11 min-w-0 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:cursor-wait disabled:opacity-60",
+                          active
+                            ? "border-brand/50 bg-brand/10 text-foreground"
+                            : "border-white/10 bg-white/[0.03] text-muted-foreground hover:bg-white/[0.06]",
+                        )}
+                      >
+                        <span className="flex items-center gap-2 text-sm font-medium">
+                          {saving ? (
+                            <Loader2 className="size-4 shrink-0 animate-spin" />
+                          ) : active ? (
+                            <CheckCircle2 className="size-4 shrink-0 text-brand" />
+                          ) : (
+                            <Lock className="size-3.5 shrink-0" />
+                          )}
+                          {algo.name}
+                        </span>
+                        <span className="mt-1 block break-words text-[11px] leading-relaxed text-muted-foreground">{algo.description}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : !settingsError ? (
+                <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
+                  <Loader2 className="size-4 animate-spin" /> Loading encryption settings…
+                </div>
+              ) : null}
+              {settingsError && (
+                <p role="alert" className="mt-3 text-xs text-red-300">
+                  {settingsError}
+                </p>
+              )}
+              {savedAlgorithm && (
+                <p role="status" className="mt-3 text-xs text-brand">
+                  Saved to config.toml — new encryptions will use this algorithm.
+                </p>
+              )}
+            </div>
           </CardContent>
         </Card>
       </div>

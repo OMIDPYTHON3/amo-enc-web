@@ -11,6 +11,19 @@ export type AuthStatus = {
 
 export type RootInfo = { index: number; name: string; path: string };
 
+export type AlgorithmInfo = {
+  id: string;
+  name: string;
+  nonce_len: number;
+  tag_len: number;
+  description: string;
+};
+
+export type SettingsResponse = {
+  algorithm: string;
+  algorithms: AlgorithmInfo[];
+};
+
 export type Entry = {
   rel: string;
   name: string;
@@ -160,6 +173,13 @@ export const api = {
   roots: () => request<RootInfo[]>("/api/roots"),
   list: (root: number, path: string) =>
     request<Listing>(`/api/list?root=${root}&path=${encodeURIComponent(path)}`),
+
+  settings: () => request<SettingsResponse>("/api/settings"),
+  updateSettings: (algorithm: string) =>
+    request<SettingsResponse>("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ algorithm }),
+    }),
 
   mkdir: (root: number, path: string) =>
     request<{ ok: boolean; path: string }>("/api/mkdir", { method: "POST", body: JSON.stringify({ root, path }) }),

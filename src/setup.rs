@@ -5,7 +5,7 @@
 //! writes `config.toml`. Only Argon2id verifiers are stored, never passwords.
 
 use crate::config::{AuthConfig, Config, KdfConfig, SecurityConfig, ServerConfig};
-use crate::crypto::format::KdfParams;
+use crate::crypto::format::{Algorithm, KdfParams};
 use crate::store::new_password_hash;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -176,7 +176,20 @@ pub fn run_wizard_with_defaults(
 
     println!();
     println!("3. Encryption");
-    println!("   Algorithm: XChaCha20-Poly1305 (authenticated, chunked)");
+    println!("   Algorithm: authenticated, chunked AEAD (auto-detected per file)");
+    let algorithm_idx = ask_choice(
+        "   Encryption algorithm",
+        &[
+            "XChaCha20-Poly1305 - 24-byte nonce (recommended default)",
+            "AES-256-GCM - 12-byte nonce, hardware accelerated",
+        ],
+        0,
+    );
+    let algorithm = match algorithm_idx {
+        0 => Algorithm::XChaCha20Poly1305,
+        _ => Algorithm::Aes256Gcm,
+    };
+    println!("   Selected: {}", algorithm.display_name());
     println!("   Key derivation: Argon2id");
     let kdf_idx = ask_choice(
         "   Key derivation strength",
@@ -305,6 +318,7 @@ pub fn run_wizard_with_defaults(
             no_store_media: true,
         },
         chunk_size,
+        algorithm: algorithm.id().to_string(),
     };
     std::fs::create_dir_all(&data_dir)?;
     config.save(config_path)?;

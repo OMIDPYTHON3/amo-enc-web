@@ -159,7 +159,7 @@ jobs:
             *) echo "unexpected target"; exit 1 ;;
           esac
           "$BIN" --version
-          "$BIN" --version | grep -q 'amo-enc-web 0\.1\.0'
+          "$BIN" --version | grep -q 'amo-enc-web 0\.2\.0'
           "$BIN" --help | grep -q -- '--setup'
           "$BIN" --help | grep -q -- '--config'
           # The production UI (not the source-only placeholder) must be embedded.

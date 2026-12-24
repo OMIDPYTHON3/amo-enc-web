@@ -17,7 +17,7 @@ import {
   TriangleAlert,
   Upload,
 } from "lucide-react";
-import { api, ApiError, type Activity, type RootInfo, type StatsResponse } from "@/lib/api";
+import { api, ApiError, type Activity, type RootInfo, type SettingsResponse, type StatsResponse } from "@/lib/api";
 import { filesHash } from "@/lib/router";
 import { formatBytes, timeAgo, formatDate } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -102,15 +102,21 @@ function StatCard({
 export function Dashboard() {
   const [data, setData] = useState<StatsResponse | null>(null);
   const [activity, setActivity] = useState<Activity[] | null>(null);
+  const [settings, setSettings] = useState<SettingsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
     setRefreshing(true);
     try {
-      const [stats, act] = await Promise.all([api.stats(), api.activity(12)]);
+      const [stats, act, cfg] = await Promise.all([
+        api.stats(),
+        api.activity(12),
+        api.settings().catch(() => null),
+      ]);
       setData(stats);
       setActivity(act);
+      setSettings(cfg);
       setError(null);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : "Failed to load dashboard");
@@ -160,7 +166,7 @@ export function Dashboard() {
         </div>
       )}
 
-      <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mt-6 grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Total files"
           value={total.toLocaleString()}
@@ -195,7 +201,7 @@ export function Dashboard() {
         />
       </div>
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-5">
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-5">
         <Card className="glass border-0 lg:col-span-2">
           <CardHeader>
             <CardTitle className="flex items-center gap-2 text-base">
@@ -238,13 +244,15 @@ export function Dashboard() {
                     <span className="flex items-center gap-2 text-muted-foreground">
                       <Database className="size-4 text-sky-300" /> Cipher
                     </span>
-                    <span className="font-mono text-xs">XChaCha20-Poly1305</span>
+                    <span className="font-mono text-xs">
+                      {settings?.algorithms.find((a) => a.id === settings.algorithm)?.name ?? "XChaCha20-Poly1305 / AES-256-GCM"}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="flex items-center gap-2 text-muted-foreground">
                       <KeyRound className="size-4 text-amber-300" /> KDF
                     </span>
-                    <span className="font-mono text-xs">Argon2id + HKDF</span>
+                    <span className="font-mono text-xs">Argon2id + HKDF-SHA256</span>
                   </div>
                 </div>
                 {(stats?.incomplete ?? 0) > 0 && (

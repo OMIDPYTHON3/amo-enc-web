@@ -34,6 +34,7 @@ pub const DEC_TMP_SUFFIX: &str = ".dec-tmp";
 pub struct EncryptConfig {
     pub kdf: KdfParams,
     pub chunk_size: u32,
+    pub algorithm: Algorithm,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -289,7 +290,8 @@ pub fn encrypt_file(
         return Err(OpError::SourceChanged);
     }
 
-    let header = Header::new(
+    let header = Header::new_with_algorithm(
+        cfg.algorithm,
         cfg.kdf.clone(),
         cfg.chunk_size,
         src_size,
@@ -360,13 +362,14 @@ fn write_encrypted(
     write_header(&mut writer, header)?;
     let mut reader = BufReader::with_capacity(256 * 1024, File::open(src)?);
     let mut plain = vec![0u8; header.chunk_size as usize];
+    let algo = header.algorithm()?;
     let mut done = 0u64;
     for index in 0..header.chunk_count() {
         let want = header.chunk_len(index) as usize;
         reader.read_exact(&mut plain[..want])?;
-        let nonce = random_nonce();
-        let sealed = seal_chunk(file_key, &nonce, header_bytes, index, &plain[..want])?;
-        writer.write_all(nonce.as_slice())?;
+        let nonce = random_nonce_bytes(algo);
+        let sealed = seal_chunk_with(algo, file_key, &nonce, header_bytes, index, &plain[..want])?;
+        writer.write_all(&nonce)?;
         writer.write_all(&sealed)?;
         done += want as u64;
         progress(done, header.size);
@@ -385,15 +388,16 @@ fn write_encrypted(
 fn verify_container(path: &Path, header: &Header, file_key: &SecretKey) -> Result<(), OpError> {
     let mut reader = File::open(path)?;
     let header_bytes = header.to_bytes()?;
-    let mut nonce = [0u8; NONCE_LEN];
-    let mut ct = vec![0u8; header.chunk_size as usize + TAG_LEN];
+    let algo = header.algorithm()?;
+    let mut nonce = vec![0u8; header.nonce_len_bytes()];
+    let mut ct = vec![0u8; header.chunk_size as usize + header.tag_len_bytes()];
     let mut hasher = Sha256::new();
     for index in 0..header.chunk_count() {
         reader.seek(SeekFrom::Start(header.chunk_offset(index)))?;
-        let clen = header.chunk_len(index) as usize + TAG_LEN;
+        let clen = header.chunk_len(index) as usize + header.tag_len_bytes();
         reader.read_exact(&mut nonce)?;
         reader.read_exact(&mut ct[..clen])?;
-        let mut plain = open_chunk(file_key, (&nonce).into(), &header_bytes, index, &ct[..clen])?;
+        let mut plain = open_chunk_with(algo, file_key, &nonce, &header_bytes, index, &ct[..clen])?;
         hasher.update(&plain);
         plain.zeroize();
     }
@@ -460,18 +464,20 @@ fn write_decrypted(
 ) -> Result<(), OpError> {
     let mut reader = File::open(src)?;
     let mut writer = BufWriter::with_capacity(256 * 1024, out);
-    let mut nonce = [0u8; NONCE_LEN];
-    let mut ct = vec![0u8; opened.header.chunk_size as usize + TAG_LEN];
+    let algo = opened.header.algorithm()?;
+    let mut nonce = vec![0u8; opened.header.nonce_len_bytes()];
+    let mut ct = vec![0u8; opened.header.chunk_size as usize + opened.header.tag_len_bytes()];
     let mut hasher = Sha256::new();
     let mut done = 0u64;
     for index in 0..opened.header.chunk_count() {
         reader.seek(SeekFrom::Start(opened.header.chunk_offset(index)))?;
-        let clen = opened.header.chunk_len(index) as usize + TAG_LEN;
+        let clen = opened.header.chunk_len(index) as usize + opened.header.tag_len_bytes();
         reader.read_exact(&mut nonce)?;
         reader.read_exact(&mut ct[..clen])?;
-        let mut plain = open_chunk(
+        let mut plain = open_chunk_with(
+            algo,
             &opened.key,
-            (&nonce).into(),
+            &nonce,
             &opened.header_bytes,
             index,
             &ct[..clen],

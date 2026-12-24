@@ -137,15 +137,17 @@ impl DecryptedReader {
     }
 
     fn decrypt_chunk(&mut self, index: u64) -> Result<Vec<u8>, StreamError> {
-        let clen = self.header.chunk_len(index) as usize + TAG_LEN;
-        let mut nonce = [0u8; NONCE_LEN];
+        let algo = self.header.algorithm().map_err(|_| StreamError::Format)?;
+        let clen = self.header.chunk_len(index) as usize + self.header.tag_len_bytes();
+        let mut nonce = vec![0u8; self.header.nonce_len_bytes()];
         let mut ct = vec![0u8; clen];
         let mut file = File::open(&self.path)?;
         file.seek(SeekFrom::Start(self.header.chunk_offset(index)))?;
         file.read_exact(&mut nonce)?;
         file.read_exact(&mut ct)?;
-        let plain = open_chunk(&self.key, (&nonce).into(), &self.header_bytes, index, &ct)?;
+        let plain = open_chunk_with(algo, &self.key, &nonce, &self.header_bytes, index, &ct)?;
         ct.zeroize();
+        nonce.zeroize();
         self.bytes_decrypted += plain.len() as u64;
         self.chunks_decrypted += 1;
         Ok(plain)
@@ -208,6 +210,7 @@ mod tests {
         let cfg = EncryptConfig {
             kdf: kdf(),
             chunk_size: 1024 * 1024,
+            algorithm: Algorithm::XChaCha20Poly1305,
         };
         let dest = dir.path().join("blob.bin.amo");
         encrypt_file(&src, &dest, &master, &cfg, &mut |_, _| {}).unwrap();
@@ -244,6 +247,7 @@ mod tests {
         let cfg = EncryptConfig {
             kdf: kdf(),
             chunk_size: 1024 * 1024,
+            algorithm: Algorithm::XChaCha20Poly1305,
         };
         let dest = dir.path().join("empty.txt.amo");
         encrypt_file(&src, &dest, &master, &cfg, &mut |_, _| {}).unwrap();

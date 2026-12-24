@@ -11,25 +11,33 @@
 //! ...
 //! ```
 //!
-//! Every chunk is sealed independently with XChaCha20-Poly1305 and a fresh
-//! random 24-byte nonce, so a reader can jump to any chunk without processing
-//! the preceding data (random access for video seeking and HTTP Range).
-//! The serialized header and the chunk index are bound into every tag as
-//! additional authenticated data, which prevents header tampering and chunk
-//! reordering.
+//! Every chunk is sealed independently with the algorithm selected for the
+//! file (XChaCha20-Poly1305 or AES-256-GCM) and a fresh random nonce, so a
+//! reader can jump to any chunk without processing the preceding data (random
+//! access for video seeking and HTTP Range). The serialized header and the
+//! chunk index are bound into every tag as additional authenticated data,
+//! which prevents header tampering and chunk reordering. The algorithm and its
+//! nonce/tag sizes are recorded in the header, so readers auto-detect the
+//! cipher without out-of-band configuration.
 //!
 //! The data offset is not stored: it is always `12 + header_len`, which keeps
 //! the header self-contained (its own serialization cannot depend on itself).
 
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::io::{self, Read, Write};
+use std::str::FromStr;
 
 pub const MAGIC: &[u8; 8] = b"AMOENC1\0";
 pub const FORMAT_VERSION: u32 = 1;
-/// Poly1305 authentication tag length.
+/// Authentication tag length (both supported AEADs use a 16-byte tag).
 pub const TAG_LEN: usize = 16;
-/// XChaCha20 nonce length.
-pub const NONCE_LEN: usize = 24;
+/// XChaCha20-Poly1305 nonce length.
+pub const XCHACHA_NONCE_LEN: usize = 24;
+/// AES-256-GCM nonce length.
+pub const AES_GCM_NONCE_LEN: usize = 12;
+/// Backwards-compatible name for the legacy XChaCha20 nonce length.
+pub const NONCE_LEN: usize = XCHACHA_NONCE_LEN;
 pub const SALT_LEN: usize = 16;
 /// Size of the fixed part preceding the JSON header.
 pub const PREAMBLE_LEN: usize = MAGIC.len() + 4;
@@ -45,7 +53,72 @@ pub const ENC_EXT: &str = "amo";
 pub const TMP_SUFFIX: &str = ".amo-tmp";
 
 pub const ALGO_XCHACHA20_POLY1305: &str = "xchacha20poly1305";
+pub const ALGO_AES_256_GCM: &str = "aes-256-gcm";
 pub const KDF_ARGON2ID: &str = "argon2id";
+
+/// Authenticated encryption algorithms supported by `.amo` containers.
+///
+/// The stable identifiers written to headers and `config.toml` are
+/// `xchacha20poly1305` and `aes-256-gcm`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Algorithm {
+    #[default]
+    XChaCha20Poly1305,
+    Aes256Gcm,
+}
+
+impl Algorithm {
+    pub const ALL: [Algorithm; 2] = [Algorithm::XChaCha20Poly1305, Algorithm::Aes256Gcm];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::XChaCha20Poly1305 => ALGO_XCHACHA20_POLY1305,
+            Self::Aes256Gcm => ALGO_AES_256_GCM,
+        }
+    }
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::XChaCha20Poly1305 => "XChaCha20-Poly1305",
+            Self::Aes256Gcm => "AES-256-GCM",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            ALGO_XCHACHA20_POLY1305 => Some(Self::XChaCha20Poly1305),
+            ALGO_AES_256_GCM => Some(Self::Aes256Gcm),
+            _ => None,
+        }
+    }
+
+    /// Random nonce length in bytes for this algorithm.
+    pub fn nonce_len(self) -> usize {
+        match self {
+            Self::XChaCha20Poly1305 => XCHACHA_NONCE_LEN,
+            Self::Aes256Gcm => AES_GCM_NONCE_LEN,
+        }
+    }
+
+    /// Authentication tag length in bytes for this algorithm.
+    pub fn tag_len(self) -> usize {
+        TAG_LEN
+    }
+}
+
+impl fmt::Display for Algorithm {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.id())
+    }
+}
+
+impl FromStr for Algorithm {
+    type Err = FormatError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::from_id(s).ok_or_else(|| FormatError::UnsupportedAlgo(s.to_string()))
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct KdfParams {
@@ -62,7 +135,18 @@ pub struct KdfParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Header {
     pub version: u32,
+    /// Stable algorithm identifier (`xchacha20poly1305` or `aes-256-gcm`).
     pub algo: String,
+    /// Algorithm nonce length in bytes (24 for XChaCha20-Poly1305, 12 for
+    /// AES-256-GCM). New headers record it explicitly; legacy headers that
+    /// predate the field leave it absent and derive it from the algorithm id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce_len: Option<u8>,
+    /// Authentication tag length in bytes appended to every chunk (16 for both
+    /// supported algorithms). New headers record it; legacy headers omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tag_len: Option<u8>,
+    /// Master-password KDF identifier. Must be `argon2id`.
     pub kdf: String,
     /// Parameters used to derive the master key from the password.
     pub master_kdf: KdfParams,
@@ -114,9 +198,37 @@ impl Header {
         mode: u32,
         created: i64,
     ) -> Self {
+        Self::new_with_algorithm(
+            Algorithm::XChaCha20Poly1305,
+            master_kdf,
+            chunk_size,
+            size,
+            sha256_hex,
+            original_name,
+            original_mime,
+            mode,
+            created,
+        )
+    }
+
+    /// Build a header for an explicit AEAD algorithm and record its metadata.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_algorithm(
+        algo: Algorithm,
+        master_kdf: KdfParams,
+        chunk_size: u32,
+        size: u64,
+        sha256_hex: String,
+        original_name: String,
+        original_mime: String,
+        mode: u32,
+        created: i64,
+    ) -> Self {
         Self {
             version: FORMAT_VERSION,
-            algo: ALGO_XCHACHA20_POLY1305.to_string(),
+            algo: algo.id().to_string(),
+            nonce_len: Some(algo.nonce_len() as u8),
+            tag_len: Some(algo.tag_len() as u8),
             kdf: KDF_ARGON2ID.to_string(),
             master_kdf,
             file_salt: crate::crypto::engine::random_salt_hex(),
@@ -128,6 +240,28 @@ impl Header {
             mode,
             created,
         }
+    }
+
+    /// Parse the supported algorithm identifier recorded in this header.
+    pub fn algorithm(&self) -> Result<Algorithm, FormatError> {
+        Algorithm::from_id(&self.algo)
+            .ok_or_else(|| FormatError::UnsupportedAlgo(self.algo.clone()))
+    }
+
+    /// Effective nonce length in bytes (explicit metadata or algorithm default).
+    pub fn nonce_len_bytes(&self) -> usize {
+        self.nonce_len
+            .map(usize::from)
+            .or_else(|| self.algorithm().ok().map(Algorithm::nonce_len))
+            .unwrap_or(XCHACHA_NONCE_LEN)
+    }
+
+    /// Effective authentication tag length in bytes.
+    pub fn tag_len_bytes(&self) -> usize {
+        self.tag_len
+            .map(usize::from)
+            .or_else(|| self.algorithm().ok().map(Algorithm::tag_len))
+            .unwrap_or(TAG_LEN)
     }
 
     /// Serialize to the canonical JSON bytes that are written to disk and
@@ -146,8 +280,27 @@ impl Header {
         if self.version != FORMAT_VERSION {
             return Err(FormatError::UnsupportedVersion(self.version));
         }
-        if self.algo != ALGO_XCHACHA20_POLY1305 {
-            return Err(FormatError::UnsupportedAlgo(self.algo.clone()));
+        let algo = self.algorithm()?;
+        match algo {
+            Algorithm::Aes256Gcm => {
+                // AES headers must always record their nonce/tag metadata.
+                if self.nonce_len != Some(algo.nonce_len() as u8)
+                    || self.tag_len != Some(algo.tag_len() as u8)
+                {
+                    return Err(FormatError::InvalidHeader);
+                }
+            }
+            Algorithm::XChaCha20Poly1305 => {
+                // Legacy headers omit these fields (defaults are derived from
+                // the algorithm id); if present they must match exactly.
+                if self
+                    .nonce_len
+                    .is_some_and(|n| n as usize != algo.nonce_len())
+                    || self.tag_len.is_some_and(|t| t as usize != algo.tag_len())
+                {
+                    return Err(FormatError::InvalidHeader);
+                }
+            }
         }
         if self.kdf != KDF_ARGON2ID {
             return Err(FormatError::UnsupportedKdf(self.kdf.clone()));
@@ -211,15 +364,17 @@ impl Header {
 
     /// Byte offset of the chunk record (nonce start) inside the container.
     pub fn chunk_offset(&self, index: u64) -> u64 {
-        self.data_offset() + index * (NONCE_LEN as u64 + self.chunk_size as u64 + TAG_LEN as u64)
+        let record =
+            self.nonce_len_bytes() as u64 + self.chunk_size as u64 + self.tag_len_bytes() as u64;
+        self.data_offset() + index * record
     }
 
     /// Total container size in bytes.
     pub fn container_size(&self) -> u64 {
         self.chunk_offset(self.chunk_count().saturating_sub(1))
-            + NONCE_LEN as u64
+            + self.nonce_len_bytes() as u64
             + self.chunk_len(self.chunk_count() - 1)
-            + TAG_LEN as u64
+            + self.tag_len_bytes() as u64
     }
 }
 
@@ -286,10 +441,133 @@ mod tests {
     #[test]
     fn roundtrip_header() {
         let h = sample();
+        assert_eq!(h.algo, ALGO_XCHACHA20_POLY1305);
+        assert_eq!(h.nonce_len, Some(XCHACHA_NONCE_LEN as u8));
+        assert_eq!(h.tag_len, Some(TAG_LEN as u8));
+        assert_eq!(h.nonce_len_bytes(), XCHACHA_NONCE_LEN);
+        assert_eq!(h.tag_len_bytes(), TAG_LEN);
+        assert_eq!(h.algorithm().unwrap(), Algorithm::XChaCha20Poly1305);
         let bytes = h.to_bytes().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["algo"], ALGO_XCHACHA20_POLY1305);
+        assert_eq!(json["nonce_len"], XCHACHA_NONCE_LEN);
+        assert_eq!(json["tag_len"], TAG_LEN);
         let back = Header::from_bytes(&bytes).unwrap();
         assert_eq!(h, back);
         assert_eq!(h.data_offset(), (PREAMBLE_LEN + bytes.len()) as u64);
+    }
+
+    #[test]
+    fn aes_header_records_algorithm_and_metadata() {
+        let h = Header::new_with_algorithm(
+            Algorithm::Aes256Gcm,
+            sample().master_kdf,
+            DEFAULT_CHUNK_SIZE,
+            5_000_000,
+            hex::encode([9u8; 32]),
+            "movie.mkv".into(),
+            "video/x-matroska".into(),
+            0o644,
+            1_700_000_000,
+        );
+        h.validate().unwrap();
+        assert_eq!(h.algo, ALGO_AES_256_GCM);
+        assert_eq!(h.nonce_len, Some(AES_GCM_NONCE_LEN as u8));
+        assert_eq!(h.tag_len, Some(TAG_LEN as u8));
+        assert_eq!(h.nonce_len_bytes(), AES_GCM_NONCE_LEN);
+        assert_eq!(h.tag_len_bytes(), TAG_LEN);
+        assert_eq!(h.algorithm().unwrap(), Algorithm::Aes256Gcm);
+        let bytes = h.to_bytes().unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(json["algo"], ALGO_AES_256_GCM);
+        assert_eq!(json["nonce_len"], AES_GCM_NONCE_LEN);
+        assert_eq!(json["tag_len"], TAG_LEN);
+        assert_eq!(Header::from_bytes(&bytes).unwrap(), h);
+        // AES chunk records are 12 bytes smaller than XChaCha records.
+        let cs = DEFAULT_CHUNK_SIZE as u64;
+        assert_eq!(
+            h.chunk_offset(1),
+            h.chunk_offset(0) + AES_GCM_NONCE_LEN as u64 + cs + TAG_LEN as u64
+        );
+    }
+
+    #[test]
+    fn legacy_header_without_nonce_metadata_defaults_to_xchacha() {
+        // The original v0.1.0 writer emitted no nonce_len/tag_len fields.
+        let h = sample();
+        let legacy = Header {
+            nonce_len: None,
+            tag_len: None,
+            ..h.clone()
+        };
+        let legacy_bytes = legacy.to_bytes().unwrap();
+        assert!(!String::from_utf8_lossy(&legacy_bytes).contains("nonce_len"));
+        let parsed = Header::from_bytes(&legacy_bytes).unwrap();
+        assert_eq!(parsed.algo, ALGO_XCHACHA20_POLY1305);
+        assert_eq!(parsed.nonce_len, None);
+        assert_eq!(parsed.tag_len, None);
+        assert_eq!(parsed.nonce_len_bytes(), XCHACHA_NONCE_LEN);
+        assert_eq!(parsed.tag_len_bytes(), TAG_LEN);
+        // Re-serialization preserves the exact legacy bytes and chunk offsets.
+        assert_eq!(parsed.to_bytes().unwrap(), legacy_bytes);
+        assert_eq!(parsed.chunk_offset(1), legacy.chunk_offset(1));
+        assert_eq!(parsed.nonce_len_bytes(), XCHACHA_NONCE_LEN);
+        assert_ne!(parsed, h, "explicit metadata differs from legacy omission");
+    }
+
+    #[test]
+    fn rejects_algorithm_metadata_mismatch() {
+        let mut h = sample();
+        h.nonce_len = Some(AES_GCM_NONCE_LEN as u8);
+        assert!(matches!(h.validate(), Err(FormatError::InvalidHeader)));
+        let mut h = Header::new_with_algorithm(
+            Algorithm::Aes256Gcm,
+            sample().master_kdf,
+            DEFAULT_CHUNK_SIZE,
+            10,
+            hex::encode([9u8; 32]),
+            "x.bin".into(),
+            "application/octet-stream".into(),
+            0o644,
+            0,
+        );
+        h.nonce_len = Some(XCHACHA_NONCE_LEN as u8);
+        assert!(matches!(h.validate(), Err(FormatError::InvalidHeader)));
+        let mut h = Header::new_with_algorithm(
+            Algorithm::Aes256Gcm,
+            sample().master_kdf,
+            DEFAULT_CHUNK_SIZE,
+            10,
+            hex::encode([9u8; 32]),
+            "missing.bin".into(),
+            "application/octet-stream".into(),
+            0o644,
+            0,
+        );
+        h.nonce_len = None;
+        assert!(matches!(h.validate(), Err(FormatError::InvalidHeader)));
+        let mut h = Header::new_with_algorithm(
+            Algorithm::XChaCha20Poly1305,
+            sample().master_kdf,
+            DEFAULT_CHUNK_SIZE,
+            10,
+            hex::encode([9u8; 32]),
+            "z.bin".into(),
+            "application/octet-stream".into(),
+            0o644,
+            0,
+        );
+        h.tag_len = Some(12);
+        assert!(matches!(h.validate(), Err(FormatError::InvalidHeader)));
+        assert_eq!(
+            "xchacha20poly1305".parse::<Algorithm>().unwrap(),
+            Algorithm::XChaCha20Poly1305
+        );
+        assert_eq!(
+            "aes-256-gcm".parse::<Algorithm>().unwrap(),
+            Algorithm::Aes256Gcm
+        );
+        assert!("aes-gcm".parse::<Algorithm>().is_err());
     }
 
     #[test]

@@ -80,11 +80,13 @@ echo "==> Smoke testing $BIN on port $PORT"
 
 # --- CLI flags -------------------------------------------------------------
 VER=$("$BIN" --version)
-case "$VER" in *"amo-enc-web 0.1.0"*) pass "--version prints '$VER'";; *) fail "--version output: $VER";; esac
+case "$VER" in *"amo-enc-web 0.2.0"*) pass "--version prints '$VER'";; *) fail "--version output: $VER";; esac
 "$BIN" --help > "$WORK/help.txt"
 grep -q -- '--setup' "$WORK/help.txt" && pass "--help lists --setup" || fail "--help missing --setup"
 grep -q -- '--host' "$WORK/help.txt" && pass "--help lists --host" || fail "--help missing --host"
 grep -q -- '--p' "$WORK/help.txt" && pass "--help lists --p" || fail "--help missing --p"
+grep -q -- '--systemd-on' "$WORK/help.txt" && pass "--help lists --systemd-on" || fail "--help missing --systemd-on"
+grep -q -- '--systemd-off' "$WORK/help.txt" && pass "--help lists --systemd-off" || fail "--help missing --systemd-off"
 CFG=$("$BIN" --data-dir "$DATA" --config)
 [ "$CFG" = "$DATA/config.toml" ] && pass "--config resolves data-dir config path" || fail "--config output: $CFG"
 
@@ -93,6 +95,7 @@ printf '%s\n' \
   "$DATA" \
   "$FILES" \
   "" \
+  2 \
   3 \
   3 \
   "$MASTER_PW" \
@@ -124,6 +127,8 @@ pass "first-run wizard wrote config.toml and server is listening"
 if grep -q "$MASTER_PW\|$LOGIN_PW" "$DATA/config.toml"; then fail "config.toml contains a plaintext password"; fi
 grep -q 'master_verifier' "$DATA/config.toml" && grep -q 'password_hash' "$DATA/config.toml" \
   && pass "config.toml stores verifiers, not plaintext passwords" || fail "config.toml missing verifiers"
+grep -q 'algorithm = "aes-256-gcm"' "$DATA/config.toml" \
+  && pass "wizard saved selected AES-256-GCM algorithm" || fail "wizard did not save algorithm"
 
 # --- Static UI & headers -----------------------------------------------------
 curl -sS -D "$WORK/headers.txt" -o "$WORK/index.html" "$BASE/"
@@ -157,6 +162,9 @@ expect_status 401 "unlock with wrong master password" -b "$JAR" \
 expect_status 200 "unlock with correct master password" -b "$JAR" \
   -H 'Content-Type: application/json' -H 'X-Requested-With: amo-enc-web' \
   -d "{\"password\":\"$MASTER_PW\"}" "$BASE/api/auth/unlock"
+expect_status 200 "GET settings shows selected algorithm" -b "$JAR" "$BASE/api/settings"
+grep -q '"algorithm":"aes-256-gcm"' "$WORK/resp.body" && grep -q '"nonce_len":12' "$WORK/resp.body" \
+  && pass "settings API reports AES-256-GCM with 12-byte nonce metadata" || { cat "$WORK/resp.body" >&2; fail "settings response wrong"; }
 
 # --- Files: upload, mkdir, rename, delete, traversal -------------------------
 python3 - "$WORK/sample.mp4" <<'PY'
@@ -211,6 +219,8 @@ grep -q '"status":"finished"' "$WORK/job.json" && grep -q '"succeeded":1' "$WORK
   && pass "encrypt job finished (succeeded=1)" || { cat "$WORK/job.json" >&2; fail "encrypt job failed"; }
 [ -f "$FILES/sample.mp4.amo" ] && [ ! -e "$FILES/sample.mp4" ] \
   && pass "in-place encryption: .amo exists, original removed" || fail "in-place encryption state wrong"
+grep -aq '"algo":"aes-256-gcm"' "$FILES/sample.mp4.amo" && grep -aq '"nonce_len":12' "$FILES/sample.mp4.amo" \
+  && pass "container header records AES-256-GCM and metadata" || fail "AES header metadata missing"
 ls "$FILES"/*.amo-tmp* >/dev/null 2>&1 && fail "temp files left behind after encrypt" || pass "no temp leftovers after encrypt"
 
 curl -sS -b "$JAR" "$BASE/api/list?root=0&path=" > "$WORK/list.json"
@@ -272,6 +282,50 @@ grep -q '"status":"finished"' "$WORK/job.json" && grep -q '"succeeded":1' "$WORK
   && pass "in-place decryption: original restored, .amo removed" || fail "in-place decryption state wrong"
 REST_SHA=$(sha256sum "$FILES/sample.mp4" | cut -d' ' -f1)
 [ "$REST_SHA" = "$ORIG_SHA" ] && pass "restored plaintext SHA-256 matches original" || fail "restored hash mismatch"
+
+# --- Web settings: switch default algorithm to XChaCha20-Poly1305 -------------
+expect_status 400 "settings rejects unknown algorithm" -b "$JAR" -H 'Content-Type: application/json' \
+  -H 'X-Requested-With: amo-enc-web' -d '{"algorithm":"rot13"}' "$BASE/api/settings"
+expect_status 200 "switch default algorithm to XChaCha via settings API" -b "$JAR" \
+  -H 'Content-Type: application/json' -H 'X-Requested-With: amo-enc-web' \
+  -d '{"algorithm":"xchacha20poly1305"}' "$BASE/api/settings"
+grep -q '"algorithm":"xchacha20poly1305"' "$WORK/resp.body" \
+  && pass "settings API reports XChaCha20-Poly1305" || fail "settings response wrong after switch"
+grep -q 'algorithm = "xchacha20poly1305"' "$DATA/config.toml" \
+  && pass "web algorithm choice persisted to config.toml" || fail "algorithm was not persisted"
+printf 'algorithm switch test\n' > "$WORK/switch.txt"
+expect_status 200 "upload switch test file" -b "$JAR" -H 'X-Requested-With: amo-enc-web' \
+  -F "file=@$WORK/switch.txt" "$BASE/api/upload?root=0&path="
+expect_status 200 "encrypt switch test file with web-selected default" -b "$JAR" \
+  -H 'Content-Type: application/json' -H 'X-Requested-With: amo-enc-web' \
+  -d '{"kind":"encrypt","root":0,"paths":["switch.txt"]}' "$BASE/api/jobs"
+JOB=$(sed -n 's/.*"job":"\([^"]*\)".*/\1/p' "$WORK/resp.body")
+i=0
+while [ "$i" -lt 600 ]; do
+  curl -sS -b "$JAR" "$BASE/api/jobs/$JOB" > "$WORK/job.json"
+  grep -q '"status":"running"' "$WORK/job.json" || break
+  sleep 0.1
+  i=$((i + 1))
+done
+grep -q '"status":"finished"' "$WORK/job.json" && grep -q '"succeeded":1' "$WORK/job.json" \
+  && pass "XChaCha encrypt job finished (succeeded=1)" || { cat "$WORK/job.json" >&2; fail "XChaCha encrypt job failed"; }
+grep -aq '"algo":"xchacha20poly1305"' "$FILES/switch.txt.amo" && grep -aq '"nonce_len":24' "$FILES/switch.txt.amo" \
+  && pass "container header records XChaCha20-Poly1305 and metadata" || fail "XChaCha header metadata missing"
+expect_status 200 "decrypt switch test file (auto-detected)" -b "$JAR" \
+  -H 'Content-Type: application/json' -H 'X-Requested-With: amo-enc-web' \
+  -d '{"kind":"decrypt","root":0,"paths":["switch.txt.amo"]}' "$BASE/api/jobs"
+JOB=$(sed -n 's/.*"job":"\([^"]*\)".*/\1/p' "$WORK/resp.body")
+i=0
+while [ "$i" -lt 600 ]; do
+  curl -sS -b "$JAR" "$BASE/api/jobs/$JOB" > "$WORK/job.json"
+  grep -q '"status":"running"' "$WORK/job.json" || break
+  sleep 0.1
+  i=$((i + 1))
+done
+grep -q '"status":"finished"' "$WORK/job.json" && grep -q '"succeeded":1' "$WORK/job.json" \
+  && pass "XChaCha decrypt job finished (succeeded=1)" || { cat "$WORK/job.json" >&2; fail "XChaCha decrypt job failed"; }
+grep -q 'algorithm switch test' "$FILES/switch.txt" && [ ! -e "$FILES/switch.txt.amo" ] \
+  && pass "XChaCha file round-tripped and .amo removed" || fail "XChaCha round-trip wrong"
 
 # --- Recovery -----------------------------------------------------------------
 printf 'partial container from a crash' > "$FILES/crashed.mkv.amo-tmp"

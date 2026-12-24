@@ -128,7 +128,7 @@ function ImageStage({
       <div
         ref={stageRef}
         className={cn(
-          "relative flex h-[min(68vh,720px)] min-h-[320px] w-full touch-none items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_center,oklch(0.22_0.01_165),oklch(0.1_0_0))]",
+          "relative flex h-[min(68vh,720px)] min-h-[260px] w-full touch-none items-center justify-center overflow-hidden bg-[radial-gradient(circle_at_center,oklch(0.22_0.01_165),oklch(0.1_0_0))] sm:min-h-[320px]",
           scale > 1 ? (drag ? "cursor-grabbing" : "cursor-grab") : "cursor-default",
         )}
         onPointerDown={(ev) => {
@@ -180,7 +180,7 @@ function ImageStage({
                 ev.stopPropagation();
                 go(-1);
               }}
-              className="absolute left-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full border border-white/10 bg-black/60 text-white backdrop-blur transition-colors hover:bg-black/85"
+              className="absolute left-2 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-white/10 bg-black/60 text-white backdrop-blur transition-colors hover:bg-black/85"
               aria-label="Previous image"
             >
               <ChevronLeft className="size-5" />
@@ -191,7 +191,7 @@ function ImageStage({
                 ev.stopPropagation();
                 go(1);
               }}
-              className="absolute right-3 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full border border-white/10 bg-black/60 text-white backdrop-blur transition-colors hover:bg-black/85"
+              className="absolute right-2 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-full border border-white/10 bg-black/60 text-white backdrop-blur transition-colors hover:bg-black/85"
               aria-label="Next image"
             >
               <ChevronRight className="size-5" />
@@ -203,32 +203,32 @@ function ImageStage({
         )}
 
         <div
-          className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-white/10 bg-black/70 p-1.5 text-white shadow-xl backdrop-blur-md"
+          className="absolute inset-x-2 bottom-2 flex max-w-[calc(100%-1rem)] flex-wrap items-center justify-center gap-0.5 rounded-2xl border border-white/10 bg-black/75 p-1 text-white shadow-xl backdrop-blur-md sm:inset-x-auto sm:bottom-4 sm:left-1/2 sm:-translate-x-1/2 sm:flex-nowrap sm:p-1.5"
           onPointerDown={(ev) => ev.stopPropagation()}
           onDoubleClick={(ev) => ev.stopPropagation()}
         >
-          <button type="button" onClick={() => zoomBy(0.8)} className="grid size-8 place-items-center rounded-full transition-colors hover:bg-white/15" aria-label="Zoom out">
+          <button type="button" onClick={() => zoomBy(0.8)} className="grid size-11 place-items-center rounded-full transition-colors hover:bg-white/15 sm:size-9" aria-label="Zoom out">
             <ZoomOut className="size-4" />
           </button>
-          <span className="min-w-14 text-center text-xs font-medium tabular-nums">{Math.round(scale * 100)}%</span>
-          <button type="button" onClick={() => zoomBy(1.25)} className="grid size-8 place-items-center rounded-full transition-colors hover:bg-white/15" aria-label="Zoom in">
+          <span className="min-w-12 text-center text-xs font-medium tabular-nums sm:min-w-14">{Math.round(scale * 100)}%</span>
+          <button type="button" onClick={() => zoomBy(1.25)} className="grid size-11 place-items-center rounded-full transition-colors hover:bg-white/15 sm:size-9" aria-label="Zoom in">
             <ZoomIn className="size-4" />
           </button>
-          <span className="mx-1 h-5 w-px bg-white/15" />
-          <button type="button" onClick={() => setRotate((r) => r - 90)} className="grid size-8 place-items-center rounded-full transition-colors hover:bg-white/15" aria-label="Rotate left">
+          <span className="mx-1 hidden h-5 w-px bg-white/15 sm:block" />
+          <button type="button" onClick={() => setRotate((r) => r - 90)} className="grid size-11 place-items-center rounded-full transition-colors hover:bg-white/15 sm:size-9" aria-label="Rotate left">
             <RotateCcw className="size-4" />
           </button>
-          <button type="button" onClick={() => setRotate((r) => r + 90)} className="grid size-8 place-items-center rounded-full transition-colors hover:bg-white/15" aria-label="Rotate right">
+          <button type="button" onClick={() => setRotate((r) => r + 90)} className="grid size-11 place-items-center rounded-full transition-colors hover:bg-white/15 sm:size-9" aria-label="Rotate right">
             <RotateCw className="size-4" />
           </button>
-          <span className="mx-1 h-5 w-px bg-white/15" />
-          <button type="button" onClick={reset} className="rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors hover:bg-white/15">
+          <span className="mx-1 hidden h-5 w-px bg-white/15 sm:block" />
+          <button type="button" onClick={reset} className="min-h-11 rounded-full px-3 text-xs font-medium transition-colors hover:bg-white/15 sm:min-h-9 sm:px-2.5">
             Reset
           </button>
         </div>
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] bg-black/30 px-4 py-2 text-[11px] text-muted-foreground">
-        <span>Scroll or pinch to zoom · drag to pan · double-click to toggle zoom</span>
+        <span>Scroll or use the zoom buttons · drag to pan · double-tap to toggle zoom</span>
         <span className="tabular-nums">
           {index + 1} of {gallery.length || 1}
         </span>
@@ -404,7 +404,7 @@ export function ViewerPage({ root, path }: { root: number; path: string }) {
     case "pdf":
       stage = (
         <div className="overflow-hidden rounded-2xl border border-white/10 bg-white/5">
-          <iframe title={effective} src={mediaSrc} className="h-[76vh] min-h-[420px] w-full bg-white" />
+          <iframe title={effective} src={mediaSrc} className="h-[min(76vh,720px)] min-h-[260px] w-full bg-white sm:min-h-[420px]" />
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] bg-black/30 px-4 py-2 text-[11px] text-muted-foreground">
             <span>PDF preview · if it does not load, open it in a new tab or download it.</span>
             <a href={mediaSrc} target="_blank" rel="noopener noreferrer" className="text-brand hover:underline">
@@ -427,9 +427,9 @@ export function ViewerPage({ root, path }: { root: number; path: string }) {
           <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-muted-foreground">
             {effective} can still be downloaded{entry.kind === "encrypted" ? " — encrypted files are decrypted in memory while downloading." : "."}
           </p>
-          <Button variant="brand" size="sm" className="mt-5" asChild>
+          <Button variant="brand" size="sm" className="mt-5 max-w-full whitespace-normal break-all" asChild>
             <a href={downloadUrl(root, entry.rel)}>
-              <Download className="size-4" /> Download {effective}
+              <Download className="size-4 shrink-0" /> Download {effective}
             </a>
           </Button>
         </div>
@@ -447,7 +447,14 @@ export function ViewerPage({ root, path }: { root: number; path: string }) {
           </a>
         </Button>
         <div className="flex items-center gap-2">
-          <Button variant="outline" size="sm" className="border-white/10 bg-white/[0.02]" asChild>
+          <Button
+            variant="outline"
+            size="sm"
+            className="min-w-11 border-white/10 bg-white/[0.02] px-3"
+            asChild
+            aria-label="Open in new tab"
+            title="Open in new tab"
+          >
             <a href={mediaSrc} target="_blank" rel="noopener noreferrer">
               <ExternalLink className="size-3.5" /> <span className="hidden sm:inline">Open in new tab</span>
             </a>
@@ -479,8 +486,8 @@ export function ViewerPage({ root, path }: { root: number; path: string }) {
 
       {category === "video" && entry.kind === "encrypted" && (
         <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
-          Seeking reads only the encrypted chunks covering the requested byte range; each chunk is authenticated with XChaCha20-Poly1305 before a single
-          frame reaches the player. Nothing is written to disk in plaintext.
+          Seeking reads only the encrypted chunks covering the requested byte range; each chunk is authenticated with XChaCha20-Poly1305 or AES-256-GCM
+          (auto-detected from the .amo header) before a single frame reaches the player. Nothing is written to disk in plaintext.
         </p>
       )}
 
@@ -496,7 +503,7 @@ export function ViewerPage({ root, path }: { root: number; path: string }) {
         <div>
           <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Type</div>
           <div className="mt-1 break-all text-sm">
-            {entry.kind === "encrypted" ? "AMO container (XChaCha20-Poly1305)" : plainMime || "application/octet-stream"}
+            {entry.kind === "encrypted" ? "AMO container (cipher recorded in header)" : plainMime || "application/octet-stream"}
           </div>
         </div>
         <div>

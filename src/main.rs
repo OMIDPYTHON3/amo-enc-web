@@ -46,8 +46,28 @@ fn cli() -> Command {
                 .value_parser(clap::value_parser!(u16).range(1..=65535))
                 .help("TCP port to listen on (default: config value, initially 8000)"),
         )
+        .arg(
+            Arg::new("systemd-on")
+                .long("systemd-on")
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all(["systemd-off", "setup", "config", "host", "port"])
+                .help(
+                    "Interactively install and start a hardened systemd service \
+                     (requires root, systemd and an existing config; never runs as root)",
+                ),
+        )
+        .arg(
+            Arg::new("systemd-off")
+                .long("systemd-off")
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all(["systemd-on", "setup", "config", "host", "port"])
+                .help(
+                    "Stop and disable the systemd service, optionally remove its unit \
+                     (never deletes config, encrypted files or app data)",
+                ),
+        )
         .after_help(
-            "Examples:\n  amo-enc-web --setup\n  amo-enc-web --host 0.0.0.0 --p 8005\n  amo-enc-web --config",
+            "Examples:\n  amo-enc-web --setup\n  amo-enc-web --host 0.0.0.0 --p 8005\n  amo-enc-web --config\n  sudo amo-enc-web --data-dir /var/lib/amo-enc-web --systemd-on\n  sudo amo-enc-web --data-dir /var/lib/amo-enc-web --systemd-off",
         )
 }
 
@@ -70,6 +90,20 @@ fn main() {
     let matches = cli().get_matches();
     let data_dir_arg = matches.get_one::<String>("data-dir").map(String::as_str);
     let path = config_path(data_dir_arg);
+    if matches.get_flag("systemd-on") {
+        if let Err(e) = amo_enc_web::systemd::install(&path) {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if matches.get_flag("systemd-off") {
+        if let Err(e) = amo_enc_web::systemd::uninstall(&path) {
+            eprintln!("error: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if matches.get_flag("config") {
         println!("{}", path.display());
         return;
@@ -113,7 +147,20 @@ fn main() {
 /// Build the shared application state from a configuration. Exposed so the
 /// binary and the integration tests construct identical state.
 pub fn build_state(cfg: Arc<Config>, store: Arc<store::Store>) -> Arc<AppState> {
+    build_state_with_config(cfg, store, None)
+}
+
+/// Build the shared application state and remember the `config.toml` path so
+/// web settings changes can be persisted.
+pub fn build_state_with_config(
+    cfg: Arc<Config>,
+    store: Arc<store::Store>,
+    config_path: Option<std::path::PathBuf>,
+) -> Arc<AppState> {
     let fs = FsService::new(cfg.clone(), store.clone());
+    let algorithm = cfg
+        .encryption_algorithm()
+        .unwrap_or(amo_enc_web::crypto::format::Algorithm::XChaCha20Poly1305);
     Arc::new(AppState {
         throttle: security::LoginThrottle::new(
             cfg.security.login_max_attempts,
@@ -126,6 +173,8 @@ pub fn build_state(cfg: Arc<Config>, store: Arc<store::Store>) -> Arc<AppState> 
         config: cfg,
         store,
         fs,
+        algorithm: Mutex::new(algorithm),
+        config_path,
     })
 }
 
@@ -134,7 +183,7 @@ fn serve(cfg: Config, path: std::path::PathBuf) -> anyhow::Result<()> {
     std::fs::create_dir_all(&cfg.data_dir)?;
     let db_path = cfg.data_dir.join("amo-enc-web.sqlite");
     let store = Arc::new(store::Store::open(&db_path)?);
-    let app = build_state(cfg.clone(), store);
+    let app = build_state_with_config(cfg.clone(), store, Some(path.clone()));
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -237,6 +286,52 @@ mod tests {
         assert!(cli()
             .try_get_matches_from(["amo-enc-web", "--p", "abc"])
             .is_err());
+    }
+
+    #[test]
+    fn systemd_flags_parse_and_conflict_cleanly() {
+        let m = cli()
+            .try_get_matches_from(["amo-enc-web", "--systemd-on"])
+            .unwrap();
+        assert!(m.get_flag("systemd-on"));
+        assert!(!m.get_flag("systemd-off"));
+
+        let m = cli()
+            .try_get_matches_from(["amo-enc-web", "--systemd-off"])
+            .unwrap();
+        assert!(m.get_flag("systemd-off"));
+
+        // Both at once, or combined with flags that only affect a foreground
+        // run, are rejected instead of silently ignored.
+        for argv in [
+            vec!["amo-enc-web", "--systemd-on", "--systemd-off"],
+            vec!["amo-enc-web", "--systemd-on", "--setup"],
+            vec!["amo-enc-web", "--systemd-on", "--config"],
+            vec!["amo-enc-web", "--systemd-off", "--host", "0.0.0.0"],
+            vec!["amo-enc-web", "--systemd-on", "-p", "9000"],
+        ] {
+            assert!(
+                cli().try_get_matches_from(argv.clone()).is_err(),
+                "expected conflict for {argv:?}"
+            );
+        }
+
+        // --data-dir is allowed and `--help` documents both flags.
+        let m = cli()
+            .try_get_matches_from([
+                "amo-enc-web",
+                "--systemd-on",
+                "--data-dir",
+                "/var/lib/amo-enc-web",
+            ])
+            .unwrap();
+        assert_eq!(
+            m.get_one::<String>("data-dir").unwrap(),
+            "/var/lib/amo-enc-web"
+        );
+        let help = cli().render_help().to_string();
+        assert!(help.contains("--systemd-on"));
+        assert!(help.contains("--systemd-off"));
     }
 
     #[test]

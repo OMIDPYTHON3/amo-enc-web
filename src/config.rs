@@ -5,7 +5,7 @@
 //! password at unlock time without ever persisting it. Encryption keys are
 //! derived on demand from the password and the stored salt.
 
-use crate::crypto::format::KdfParams;
+use crate::crypto::format::{Algorithm, KdfParams};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -120,10 +120,18 @@ pub struct Config {
     /// Chunk size used for new containers.
     #[serde(default = "default_chunk_size")]
     pub chunk_size: u32,
+    /// Default authenticated encryption algorithm for new containers.
+    /// Existing `.amo` files carry their own algorithm id in the header.
+    #[serde(default = "default_algorithm")]
+    pub algorithm: String,
 }
 
 fn default_chunk_size() -> u32 {
     crate::crypto::format::DEFAULT_CHUNK_SIZE
+}
+
+fn default_algorithm() -> String {
+    crate::crypto::format::ALGO_XCHACHA20_POLY1305.to_string()
 }
 
 impl Config {
@@ -136,9 +144,21 @@ impl Config {
         }
     }
 
+    /// Validated default encryption algorithm for new containers.
+    pub fn encryption_algorithm(&self) -> anyhow::Result<Algorithm> {
+        Algorithm::from_id(&self.algorithm).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unsupported encryption algorithm in config: {}",
+                self.algorithm
+            )
+        })
+    }
+
     pub fn load(path: &Path) -> anyhow::Result<Config> {
         let text = std::fs::read_to_string(path)?;
-        Ok(toml::from_str(&text)?)
+        let cfg: Config = toml::from_str(&text)?;
+        cfg.encryption_algorithm()?;
+        Ok(cfg)
     }
 
     pub fn save(&self, path: &Path) -> anyhow::Result<()> {
@@ -223,6 +243,7 @@ mod tests {
                 no_store_media: true,
             },
             chunk_size: 1024 * 1024,
+            algorithm: "xchacha20poly1305".into(),
         };
         let path = dir.path().join("config.toml");
         cfg.save(&path).unwrap();
@@ -232,6 +253,10 @@ mod tests {
         let back = Config::load(&path).unwrap();
         assert_eq!(back.allowed_roots, cfg.allowed_roots);
         assert_eq!(back.server.port, cfg.server.port);
+        assert_eq!(
+            back.encryption_algorithm().unwrap(),
+            Algorithm::XChaCha20Poly1305
+        );
     }
 
     #[test]
@@ -256,6 +281,11 @@ mod tests {
             "#,
         )
         .unwrap();
+        assert_eq!(
+            cfg.encryption_algorithm().unwrap(),
+            Algorithm::XChaCha20Poly1305,
+            "existing configs without `algorithm` keep XChaCha as the default"
+        );
         assert_eq!(cfg.bind_addr(), "127.0.0.1:8000");
         cfg.server.bind = "0.0.0.0".into();
         cfg.server.port = 8005;
@@ -265,5 +295,40 @@ mod tests {
         cfg.server.bind = "[::1]".into();
         assert_eq!(cfg.bind_addr(), "[::1]:8005");
         assert!("[::]:8005".parse::<std::net::SocketAddr>().is_ok());
+    }
+    #[test]
+    fn config_accepts_aes_and_rejects_unknown_algorithm() {
+        let base = r#"
+            data_dir = "/tmp/x"
+            allowed_roots = []
+            chunk_size = 1048576
+            master_verifier = "v"
+            algorithm = "ALGO"
+            [server]
+            bind = "127.0.0.1"
+            port = 8000
+            [auth]
+            username = "admin"
+            password_hash = "h"
+            [kdf]
+            m_kib = 1024
+            t = 1
+            p = 1
+            salt = "00"
+            "#;
+        let cfg: Config = toml::from_str(&base.replace("ALGO", "aes-256-gcm")).unwrap();
+        assert_eq!(cfg.encryption_algorithm().unwrap(), Algorithm::Aes256Gcm);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        cfg.save(&path).unwrap();
+        assert_eq!(
+            Config::load(&path).unwrap().encryption_algorithm().unwrap(),
+            Algorithm::Aes256Gcm
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, base.replace("ALGO", "rot13")).unwrap();
+        assert!(Config::load(&path).is_err());
     }
 }

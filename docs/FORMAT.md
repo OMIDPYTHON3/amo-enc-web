@@ -11,10 +11,10 @@ All integers are little-endian. `‖` means concatenation.
 │ magic        "AMOENC1\0"                              8 bytes           │
 │ header_len   u32                                     4 bytes           │
 │ header       canonical JSON (UTF-8)                  header_len bytes  │
-│ chunk 0      nonce(24) ‖ ciphertext(len₀) ‖ tag(16)                     │
-│ chunk 1      nonce(24) ‖ ciphertext(len₁) ‖ tag(16)                     │
+│ chunk 0      nonce(12 or 24) ‖ ciphertext(len₀) ‖ tag(16)               │
+│ chunk 1      nonce(12 or 24) ‖ ciphertext(len₁) ‖ tag(16)               │
 │ …                                                                       │
-│ chunk N-1    nonce(24) ‖ ciphertext(lenₙ₋₁) ‖ tag(16)                   │
+│ chunk N-1    nonce(12 or 24) ‖ ciphertext(lenₙ₋₁) ‖ tag(16)             │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
@@ -27,8 +27,14 @@ All integers are little-endian. `‖` means concatenation.
   AAD. A reader keeps the received bytes and uses them verbatim.
 - **Chunks** are fixed-size records except the last: the ciphertext of chunk *i* is `lenᵢ`
   bytes (`chunk_size` for all but the final chunk, which holds `size - i * chunk_size`).
-  `chunk_offset(i) = data_offset + i * (24 + chunk_size + 16)`. This constant record size
-  is what makes random access O(1) without an index.
+  `chunk_offset(i) = data_offset + i * (nonce_len + chunk_size + tag_len)`. Both supported
+  algorithms use a 16-byte tag; the nonce is 24 bytes for XChaCha20-Poly1305 and 12 bytes
+  for AES-256-GCM. This constant record size is what makes random access O(1) without an
+  index.
+- **Algorithm selection** is entirely in the header: `algo` names the AEAD and
+  `nonce_len`/`tag_len` record its chunk framing. Readers dispatch on those fields, so
+  XChaCha20-Poly1305 and AES-256-GCM containers can coexist in the same directory and are
+  decrypted automatically without out-of-band configuration.
 - An **empty file** (`size = 0`) still contains one chunk (`chunk_count() == 1`) whose
   plaintext is empty; its tag authenticates the header and index 0. Truncating a non-empty
   container to just a header is therefore distinguishable from a valid empty file.
@@ -38,7 +44,9 @@ All integers are little-endian. `‖` means concatenation.
 | Field | Type | Meaning |
 |---|---|---|
 | `version` | `u32` | Container format version. Must be `1`. |
-| `algo` | string | Must be `"xchacha20poly1305"`. |
+| `algo` | string | Authenticated cipher id: `"xchacha20poly1305"` or `"aes-256-gcm"`. |
+| `nonce_len` | `u8` (optional on legacy headers) | Per-chunk nonce length: `24` for XChaCha20-Poly1305, `12` for AES-256-GCM. Always written to new headers; mandatory for AES-256-GCM. Legacy v0.1.0 XChaCha headers omit it and readers default to `24`. |
+| `tag_len` | `u8` (optional on legacy headers) | Authentication tag length appended to each chunk: must be `16`. Always written to new headers; mandatory for AES-256-GCM. Legacy XChaCha headers omit it and readers default to `16`. |
 | `kdf` | string | Master-password KDF id. Must be `"argon2id"`. |
 | `master_kdf` | object | `{ m_kib, t, p, salt }` — Argon2id parameters and 16-byte hex salt used to derive the master key from the master password. Copied from `config.toml` at encryption time. |
 | `file_salt` | string | 32 hex chars (16 random bytes), unique per file. Input to HKDF for the per-file key. |
@@ -59,7 +67,11 @@ download filename.
 A header is rejected (`invalid container header` / `unsupported …`) if any of the
 following holds:
 
-- `version != 1`, `algo != "xchacha20poly1305"`, `kdf != "argon2id"`;
+- `version != 1`, `algo` is not `"xchacha20poly1305"` or `"aes-256-gcm"`,
+  `kdf != "argon2id"`;
+- `nonce_len`/`tag_len` do not match the algorithm (`24`/`16` for XChaCha20-Poly1305,
+  `12`/`16` for AES-256-GCM), or an AES-256-GCM header omits either metadata field;
+  legacy XChaCha headers without those fields are accepted with the defaults `24`/`16`;
 - `master_kdf.p == 0 || > 8`, `master_kdf.t == 0 || > 16`;
 - `master_kdf.m_kib < 1024 || > 4 * 1024 * 1024` (1 MiB … 4 GiB);
 - `chunk_size` outside `64 KiB ..= 16 MiB`;
@@ -93,7 +105,8 @@ file_key    = HKDF-SHA256(ikm = master_key, salt = header.file_salt, info = "")
 
 ### Chunk AAD
 
-Every chunk is sealed with XChaCha20-Poly1305 using a fresh random 24-byte nonce and
+Every chunk is sealed with the AEAD named by the header `algo` field using a fresh random
+nonce of `nonce_len` bytes (`24` for XChaCha20-Poly1305, `12` for AES-256-GCM) and
 
 ```text
 AAD = header_bytes ‖ LE64(chunk_index)
@@ -105,8 +118,12 @@ mode, SHA-256, size, chunk size); binding the index prevents chunk reordering,
 duplication, insertion or removal. A chunk from one file cannot be transplanted into
 another even if keys collided, because the header differs.
 
-The 192-bit random nonce makes nonce reuse across chunks/files negligible. Nonces are
-stored in the clear in front of each ciphertext.
+Nonces are stored in the clear in front of each ciphertext. The 192-bit random nonce for
+XChaCha20-Poly1305 makes nonce reuse across chunks/files negligible. AES-256-GCM uses a
+96-bit random nonce, which is safe here because every file gets an independent random
+`file_salt`/HKDF key and each chunk uses a freshly generated nonce. Readers always decrypt
+with the original stored `header_bytes`; they never re-serialize the parsed header for AAD,
+so legacy files without `nonce_len`/`tag_len` keep authenticating exactly as before.
 
 ## Write (encrypt) procedure
 
@@ -123,8 +140,8 @@ encryption:
    (stale leftovers are never reused). `create_new` is used, so concurrent runs cannot
    share a temp file.
 4. For each chunk: read up to `chunk_size` plaintext bytes, seal with the file key,
-   random nonce and AAD, and write `nonce ‖ ciphertext ‖ tag`. Plaintext buffers are
-   zeroized after use.
+   the algorithm selected for the new container, a fresh random nonce and the chunk AAD,
+   and write `nonce ‖ ciphertext ‖ tag`. Plaintext buffers are zeroized after use.
 5. `sync_all` the temp file. If the source's size/mtime changed during the pass, abort
    (`SourceChanged`).
 6. **Verify** the temp file end-to-end: parse its header, decrypt every chunk and compare
@@ -143,7 +160,8 @@ exists, so the user decrypts or removes one copy manually.
 
 `decrypt_file(src, dest, master_key, progress)` mirrors the procedure:
 
-1. Parse and validate the header, derive the file key, authenticate chunk 0.
+1. Parse and validate the header, detect the cipher from `algo`/metadata, derive the file
+   key, and authenticate chunk 0.
 2. Refuse an existing destination; check free space (`size` + 8 MiB).
 3. Write plaintext into `<dest>.dec-tmp` (or `.dec-tmp.N`) — never the final name — while
    hashing it; zeroize buffers.

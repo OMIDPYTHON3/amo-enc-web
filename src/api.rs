@@ -2,7 +2,7 @@
 //! RAM-only media streaming with HTTP Range support, and uploads.
 
 use crate::crypto::engine::{derive_master_key, SecretKey};
-use crate::crypto::format::ENC_EXT;
+use crate::crypto::format::{Algorithm, ENC_EXT};
 use crate::crypto::ops::{self, FileKind};
 use crate::crypto::stream::{DecryptedReader, StreamError};
 use crate::fs_service::{AppState, FsError};
@@ -246,6 +246,7 @@ pub fn router(app: Arc<AppState>) -> Router {
         .route("/api/activity", get(activity))
         .route("/api/recovery", get(list_recovery))
         .route("/api/recovery/cleanup", post(recovery_cleanup))
+        .route("/api/settings", get(get_settings).post(update_settings))
         .route("/api/media/{root}/{*rel}", get(media))
         .route("/api/download/{root}/{*rel}", get(download))
         .layer(DefaultBodyLimit::max(max_body));
@@ -809,6 +810,95 @@ async fn activity(
 }
 
 // ---------------------------------------------------------------------------
+// Settings (default encryption algorithm)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+struct AlgorithmInfo {
+    id: &'static str,
+    name: &'static str,
+    nonce_len: usize,
+    tag_len: usize,
+    description: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+struct SettingsResponse {
+    algorithm: &'static str,
+    algorithms: Vec<AlgorithmInfo>,
+}
+
+#[derive(Deserialize)]
+struct UpdateSettingsBody {
+    algorithm: String,
+}
+
+fn settings_response(algorithm: Algorithm) -> SettingsResponse {
+    let descriptions = [
+        "XChaCha20-Poly1305 with a fresh random 24-byte nonce per chunk (classic .amo default).",
+        "AES-256-GCM (AES-NI accelerated) with a fresh random 12-byte nonce per chunk.",
+    ];
+    let algorithms = Algorithm::ALL
+        .iter()
+        .zip(descriptions)
+        .map(|(algo, description)| AlgorithmInfo {
+            id: algo.id(),
+            name: algo.display_name(),
+            nonce_len: algo.nonce_len(),
+            tag_len: algo.tag_len(),
+            description,
+        })
+        .collect();
+    SettingsResponse {
+        algorithm: algorithm.id(),
+        algorithms,
+    }
+}
+
+async fn get_settings(State(state): State<Arc<ApiState>>) -> impl IntoResponse {
+    let algorithm = *state.app.algorithm.lock().unwrap();
+    Json(settings_response(algorithm))
+}
+
+async fn update_settings(
+    State(state): State<Arc<ApiState>>,
+    Json(body): Json<UpdateSettingsBody>,
+) -> Result<Json<SettingsResponse>, ApiError> {
+    let algorithm = Algorithm::from_id(body.algorithm.trim()).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "unsupported algorithm; use xchacha20poly1305 or aes-256-gcm",
+        )
+    })?;
+    // Persist first so a failed write leaves the running default unchanged.
+    if let Some(path) = &state.app.config_path {
+        let mut cfg = crate::config::Config::load(path).map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not read config.toml: {e}"),
+            )
+        })?;
+        cfg.algorithm = algorithm.id().to_string();
+        cfg.save(path).map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not write config.toml: {e}"),
+            )
+        })?;
+    }
+    *state.app.algorithm.lock().unwrap() = algorithm;
+    let _ = state.app.store.add_activity(
+        "settings",
+        format!(
+            "Default encryption algorithm set to {}",
+            algorithm.display_name()
+        ),
+        "",
+    );
+    Ok(Json(settings_response(algorithm)))
+}
+
+// ---------------------------------------------------------------------------
 // Encryption / decryption jobs
 // ---------------------------------------------------------------------------
 
@@ -818,6 +908,9 @@ struct JobBody {
     kind: String,
     root: usize,
     paths: Vec<String>,
+    /// Optional per-job algorithm override for new containers.
+    #[serde(default)]
+    algorithm: Option<String>,
 }
 
 async fn start_job(
@@ -833,6 +926,16 @@ async fn start_job(
     if b.paths.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "no paths given"));
     }
+    let job_algorithm = match b.algorithm.as_deref() {
+        Some(id) => Algorithm::from_id(id.trim()).ok_or_else(|| {
+            ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "unsupported algorithm; use xchacha20poly1305 or aes-256-gcm",
+            )
+        })?,
+        None if b.kind == "encrypt" => *state.app.algorithm.lock().unwrap(),
+        None => Algorithm::default(),
+    };
     let key = state
         .app
         .key
@@ -858,7 +961,7 @@ async fn start_job(
     let st = state.clone();
     let kind = b.kind.clone();
     let worker_id = job_id.clone();
-    tokio::task::spawn_blocking(move || run_job(st, worker_id, &kind, targets, key));
+    tokio::task::spawn_blocking(move || run_job(st, worker_id, &kind, targets, key, job_algorithm));
     Ok(Json(json!({ "job": job_id, "total": total })))
 }
 
@@ -915,6 +1018,7 @@ fn run_job(
     kind: &str,
     targets: Vec<(PathBuf, String)>,
     key: Arc<SecretKey>,
+    algorithm: Algorithm,
 ) {
     for (path, rel) in targets {
         if state
@@ -927,7 +1031,7 @@ fn run_job(
         }
         state.jobs.update(&job_id, |j| j.current = rel.clone());
         let result = if kind == "encrypt" {
-            do_encrypt(&state, &path, &rel, &key)
+            do_encrypt(&state, &path, &rel, &key, algorithm)
         } else {
             do_decrypt(&state, &path, &rel, &key)
         };
@@ -960,6 +1064,7 @@ fn do_encrypt(
     path: &Path,
     rel: &str,
     key: &Arc<SecretKey>,
+    algorithm: Algorithm,
 ) -> Result<(), String> {
     let dest = ops::encrypted_path_for(path);
     if dest.exists() {
@@ -968,6 +1073,7 @@ fn do_encrypt(
     let cfg = ops::EncryptConfig {
         kdf: state.app.config.kdf_params(),
         chunk_size: state.app.config.chunk_size,
+        algorithm,
     };
     let header =
         ops::encrypt_file(path, &dest, key, &cfg, &mut |_, _| {}).map_err(|e| e.to_string())?;

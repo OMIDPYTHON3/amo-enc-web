@@ -63,13 +63,13 @@ function PasswordInput({
         autoFocus={autoFocus}
         autoComplete={autoComplete}
         disabled={disabled}
-        className="h-11 bg-black/30 pr-10 text-[15px]"
+        className="h-11 bg-black/30 pr-12 text-[15px]"
       />
       <button
         type="button"
         tabIndex={-1}
         onClick={() => setVisible((v) => !v)}
-        className="absolute right-1.5 top-1/2 grid size-8 -translate-y-1/2 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+        className="absolute right-0.5 top-1/2 grid size-11 -translate-y-1/2 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
         aria-label={visible ? "Hide password" : "Show password"}
       >
         {visible ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
@@ -229,7 +229,7 @@ export function UnlockScreen({
               type="button"
               onClick={() => void onLogout()}
               disabled={busy}
-              className="w-full rounded-md py-2 text-center text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+              className="min-h-11 w-full rounded-md py-2.5 text-center text-sm text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
             >
               Sign out instead
             </button>

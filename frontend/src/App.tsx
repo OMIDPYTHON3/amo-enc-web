@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   FolderLock,
   LayoutDashboard,
@@ -33,7 +33,7 @@ const NAV: NavItem[] = [
 
 function Brand() {
   return (
-    <a href="#/dashboard" className="flex items-center gap-3 rounded-xl px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-brand/50">
+    <a href="#/dashboard" className="flex min-h-11 items-center gap-3 rounded-xl px-2 py-1.5 outline-none focus-visible:ring-2 focus-visible:ring-brand/50">
       <div className="grid size-9 place-items-center rounded-xl bg-gradient-to-br from-brand to-emerald-600 text-brand-foreground shadow-glow">
         <ShieldCheck className="size-5" strokeWidth={2.2} />
       </div>
@@ -61,7 +61,7 @@ function SidebarContent({
   locking: boolean;
 }) {
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="flex min-h-full flex-col">
       <div className="px-4 pb-4 pt-5">
         <Brand />
       </div>
@@ -77,7 +77,7 @@ function SidebarContent({
                 key={item.label}
                 href={item.href}
                 className={cn(
-                  "group flex items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-brand/50",
+                  "group flex min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-brand/50 lg:min-h-0 lg:py-2",
                   active ? "bg-sidebar-accent text-sidebar-accent-foreground" : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground",
                 )}
               >
@@ -117,7 +117,7 @@ function SidebarContent({
             onClick={onLogout}
             title="Sign out"
             aria-label="Sign out"
-            className="grid size-8 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+            className="grid size-11 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground lg:size-8"
           >
             <LogOut className="size-4" />
           </button>
@@ -137,10 +137,76 @@ function Shell({
   const route = useRoute();
   const [mobileOpen, setMobileOpen] = useState(false);
   const [locking, setLocking] = useState(false);
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const mainRef = useRef<HTMLElement | null>(null);
+  const restoreFocus = useRef(true);
 
   useEffect(() => {
+    // A navigation from inside the drawer should not pull focus back to the
+    // menu trigger once the new page is showing.
+    restoreFocus.current = false;
     setMobileOpen(false);
-  }, [route.name]);
+  }, [route]);
+
+  // While the mobile drawer is open: lock background scrolling, move focus
+  // into the drawer, keep Tab inside it and close on Escape.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    restoreFocus.current = true;
+    const drawer = drawerRef.current;
+    const main = mainRef.current;
+    const previousOverflow = main?.style.overflow ?? "";
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    document.body.style.overflow = "hidden";
+    if (main) main.style.overflow = "hidden";
+
+    const focusables = () =>
+      drawer
+        ? Array.from(
+            drawer.querySelectorAll<HTMLElement>(
+              'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+            ),
+          ).filter((el) => el.getClientRects().length > 0)
+        : [];
+    const frame = window.requestAnimationFrame(() => {
+      focusables()[0]?.focus();
+    });
+    function onKeyDown(ev: KeyboardEvent) {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        setMobileOpen(false);
+        return;
+      }
+      if (ev.key !== "Tab") return;
+      const items = focusables();
+      if (items.length === 0) {
+        ev.preventDefault();
+        return;
+      }
+      const first = items[0];
+      const last = items[items.length - 1];
+      const active = document.activeElement;
+      const inside = active instanceof Node && drawer?.contains(active);
+      if (ev.shiftKey) {
+        if (!inside || active === first) {
+          ev.preventDefault();
+          last.focus();
+        }
+      } else if (!inside || active === last) {
+        ev.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", onKeyDown);
+      document.body.style.overflow = "";
+      if (main) main.style.overflow = previousOverflow;
+      if (restoreFocus.current) previousFocus?.focus();
+      restoreFocus.current = true;
+    };
+  }, [mobileOpen]);
 
   const lock = useCallback(async () => {
     setLocking(true);
@@ -184,51 +250,66 @@ function Shell({
   return (
     <div className="flex h-dvh overflow-hidden bg-background text-foreground">
       {/* Desktop sidebar */}
-      <aside className="hidden w-[264px] shrink-0 border-r border-sidebar-border bg-sidebar lg:block">
+      <aside className="hidden w-[264px] shrink-0 overflow-y-auto border-r border-sidebar-border bg-sidebar lg:block">
         <SidebarContent status={status} route={route} onLock={() => void lock()} onLogout={() => void logout()} locking={locking} />
       </aside>
 
       {/* Mobile drawer */}
       {mobileOpen && (
         <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setMobileOpen(false)} />
-          <aside className="absolute inset-y-0 left-0 w-[280px] border-r border-sidebar-border bg-sidebar shadow-2xl animate-in slide-in-from-left duration-200">
+          <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={() => setMobileOpen(false)} aria-hidden="true" />
+          <aside
+            ref={drawerRef}
+            id="mobile-navigation"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation"
+            className="absolute inset-y-0 left-0 flex h-full w-[min(280px,calc(100vw-3rem))] flex-col overflow-hidden border-r border-sidebar-border bg-sidebar shadow-2xl animate-in slide-in-from-left duration-200"
+          >
             <button
               type="button"
               onClick={() => setMobileOpen(false)}
-              className="absolute right-3 top-4 grid size-8 place-items-center rounded-lg text-muted-foreground hover:bg-white/5 hover:text-foreground"
+              className="absolute right-2 top-[max(0.5rem,env(safe-area-inset-top))] z-10 grid size-11 place-items-center rounded-lg text-muted-foreground hover:bg-white/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
               aria-label="Close navigation"
             >
-              <X className="size-4" />
+              <X className="size-5" />
             </button>
-            <SidebarContent status={status} route={route} onLock={() => void lock()} onLogout={() => void logout()} locking={locking} />
+            <div className="h-full min-h-0 overflow-y-auto overscroll-contain pb-[env(safe-area-inset-bottom)] pt-[env(safe-area-inset-top)]">
+              <SidebarContent status={status} route={route} onLock={() => void lock()} onLogout={() => void logout()} locking={locking} />
+            </div>
           </aside>
         </div>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Mobile top bar */}
-        <header className="flex h-14 shrink-0 items-center gap-3 border-b border-white/5 bg-background/80 px-4 backdrop-blur lg:hidden">
+        <header className="flex h-[calc(3.5rem+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-white/5 bg-background/80 px-3 pt-[env(safe-area-inset-top)] backdrop-blur sm:gap-3 sm:px-4 lg:hidden">
           <button
             type="button"
             onClick={() => setMobileOpen(true)}
-            className="grid size-9 place-items-center rounded-lg text-muted-foreground hover:bg-white/5 hover:text-foreground"
+            className="grid size-11 place-items-center rounded-lg text-muted-foreground hover:bg-white/5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand/50"
             aria-label="Open navigation"
+            aria-expanded={mobileOpen}
+            aria-controls="mobile-navigation"
           >
             <Menu className="size-5" />
           </button>
-          <a href="#/dashboard" className="flex items-center gap-2 text-sm font-semibold tracking-tight">
-            <span className="grid size-7 place-items-center rounded-lg bg-gradient-to-br from-brand to-emerald-600 text-brand-foreground">
+          <a href="#/dashboard" className="flex min-h-11 items-center gap-2 rounded-lg px-1 text-sm font-semibold tracking-tight">
+            <span className="grid size-8 place-items-center rounded-lg bg-gradient-to-br from-brand to-emerald-600 text-brand-foreground">
               <ShieldCheck className="size-4" />
             </span>
             amo<span className="text-brand">·</span>enc
           </a>
-          <Button variant="ghost" size="icon-sm" className="ml-auto" onClick={() => void lock()} aria-label="Lock vault" title="Lock vault">
+          <Button variant="ghost" size="icon" className="ml-auto lg:size-8" onClick={() => void lock()} aria-label="Lock vault" title="Lock vault">
             <Lock className="size-4" />
           </Button>
         </header>
 
-        <main key={route.name + ("root" in route ? route.root : "") + ("path" in route ? route.path : "")} className="min-h-0 flex-1 overflow-y-auto">
+        <main
+          ref={mainRef}
+          key={route.name + ("root" in route ? route.root : "") + ("path" in route ? route.path : "")}
+          className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-[env(safe-area-inset-bottom)]"
+        >
           {page}
         </main>
       </div>
