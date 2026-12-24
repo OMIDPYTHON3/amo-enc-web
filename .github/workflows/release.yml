@@ -1,0 +1,316 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  quality:
+    name: Frontend checks and Rust test suite
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: TypeScript type check
+        working-directory: frontend
+        run: npm run typecheck
+
+      - name: Lint frontend
+        working-directory: frontend
+        run: npm run lint
+
+      - name: Production frontend build
+        working-directory: frontend
+        run: npm run build
+
+      - name: Verify frontend build output
+        run: |
+          set -euo pipefail
+          test -f web-dist/index.html
+          grep -q 'id="root"' web-dist/index.html
+          ls -la web-dist web-dist/assets
+
+      - name: Upload built frontend
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: web-dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-x86_64-gnu
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config ca-certificates
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --all-targets --all-features --locked -- -D warnings
+
+      - name: Run tests
+        run: cargo test --all-features --locked
+
+  build:
+    name: Build ${{ matrix.arch }} (${{ matrix.target }})
+    needs: quality
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            asset: amo-enc-web-linux-arm64
+            file_marker: "ARM aarch64"
+          - arch: amd64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-24.04
+            asset: amo-enc-web-linux-amd64
+            file_marker: "x86-64"
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.target }}
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config ca-certificates file curl python3
+
+      - name: Download built frontend
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web-dist
+
+      - name: Build optimized release binary
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      - name: Verify binary, architecture and embedded frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/amo-enc-web"
+          test -x "$BIN"
+          file "$BIN"
+          file "$BIN" | grep -q 'ELF 64-bit'
+          file "$BIN" | grep -q '${{ matrix.file_marker }}'
+          if file "$BIN" | grep -qiE 'archive|zip|compressed'; then
+            echo "ERROR: binary is unexpectedly an archive" >&2
+            exit 1
+          fi
+          "$BIN" --version | tee /tmp/version.txt
+          grep -q 'amo-enc-web 0\.1\.0' /tmp/version.txt
+          "$BIN" --help | tee /tmp/help.txt
+          grep -q -- '--setup' /tmp/help.txt
+          grep -q -- '--config' /tmp/help.txt
+          # Production frontend must be embedded (not the placeholder page).
+          grep -aq 'id="root"' "$BIN"
+          ASSET=$(sed -n 's/.*src="\/\(assets\/[^"]*\.js\)".*/\1/p' web-dist/index.html | head -n1)
+          test -n "$ASSET"
+          grep -aq "$ASSET" "$BIN"
+          # Must be self-contained: runs from a directory with no web-dist.
+          (cd /tmp && "$GITHUB_WORKSPACE/$BIN" --version >/dev/null)
+
+      - name: End-to-end smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/amo-enc-web"
+          ./scripts/smoke-test.sh "$BIN"
+
+      - name: Stage raw release asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/amo-enc-web"
+          mkdir -p dist
+          cp "$BIN" "dist/${{ matrix.asset }}"
+          chmod 755 "dist/${{ matrix.asset }}"
+          test -x "dist/${{ matrix.asset }}"
+          file "dist/${{ matrix.asset }}"
+          file "dist/${{ matrix.asset }}" | grep -q 'ELF 64-bit'
+          file "dist/${{ matrix.asset }}" | grep -q '${{ matrix.file_marker }}'
+          if file "dist/${{ matrix.asset }}" | grep -qiE 'archive|zip|compressed'; then
+            echo "ERROR: release asset must be a raw executable" >&2
+            exit 1
+          fi
+
+      - name: Upload raw release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Verify assets and publish release
+    needs: [quality, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download built frontend manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web-dist
+
+      - name: Download raw release binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: amo-enc-web-linux-*
+          merge-multiple: true
+
+      - name: Verify both raw executables and embedded frontend
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f web-dist/index.html
+          ASSET=$(sed -n 's/.*src="\/\(assets\/[^"]*\.js\)".*/\1/p' web-dist/index.html | head -n1)
+          test -n "$ASSET"
+          for spec in "amo-enc-web-linux-arm64:ARM aarch64" "amo-enc-web-linux-amd64:x86-64"; do
+            file_name="${spec%%:*}"
+            marker="${spec#*:}"
+            path="dist/${file_name}"
+            test -f "$path"
+            test -x "$path"
+            file "$path"
+            file "$path" | grep -q 'ELF 64-bit'
+            file "$path" | grep -q "$marker"
+            if file "$path" | grep -qiE 'archive|zip|compressed'; then
+              echo "ERROR: $path is an archive, not a raw executable" >&2
+              exit 1
+            fi
+            # Confirm the production frontend is embedded and not a placeholder.
+            grep -aq 'id="root"' "$path"
+            grep -aq "$ASSET" "$path"
+          done
+          # Only the expected files may be present in dist/.
+          ls -la dist
+
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum amo-enc-web-linux-arm64 amo-enc-web-linux-amd64 > SHA256SUMS
+          cat SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Refuse to overwrite an existing release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "ERROR: release $TAG already exists; refusing to overwrite it or its assets" >&2
+            exit 1
+          fi
+
+      - name: Generate release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            -f target_commitish="$GITHUB_SHA" \
+            --jq .body > generated-notes.md
+          {
+            echo "## Standalone Linux executables"
+            echo
+            echo "| Asset | Architecture | Rust target |"
+            echo "| --- | --- | --- |"
+            echo "| \`amo-enc-web-linux-arm64\` | ARM64 (aarch64) | \`aarch64-unknown-linux-gnu\` |"
+            echo "| \`amo-enc-web-linux-amd64\` | AMD64 (x86_64) | \`x86_64-unknown-linux-gnu\` |"
+            echo "| \`SHA256SUMS\` | SHA-256 checksums | — |"
+            echo
+            echo "Each binary is a raw, standalone ELF executable for GNU/Linux with the production"
+            echo "React UI embedded. Download the file for your architecture, make it executable"
+            echo "(\`chmod +x amo-enc-web-linux-amd64\`), and run it directly — no archive extraction,"
+            echo "Node.js, Python, Docker or separate web server is required."
+            echo
+            echo "Verify the download with:"
+            echo
+            echo '```sh'
+            echo "sha256sum -c SHA256SUMS"
+            echo '```'
+            echo
+            echo "### Changes"
+            echo
+            cat generated-notes.md
+          } > release-notes.md
+          cat release-notes.md
+
+      - name: Create GitHub Release and upload raw assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          gh release create "$TAG" \
+            dist/amo-enc-web-linux-arm64 \
+            dist/amo-enc-web-linux-amd64 \
+            dist/SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "amo-enc-web $TAG" \
+            --notes-file release-notes.md \
+            --verify-tag

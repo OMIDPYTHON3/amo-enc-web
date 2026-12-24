@@ -84,6 +84,15 @@ On later runs just start the binary. It uses `--data-dir DIR`, else `$AMO_DATA_D
 ./amo-enc-web --data-dir /srv/amo           # subsequent starts
 ```
 
+To change the listen address or port without re-running the wizard:
+
+```sh
+./amo-enc-web --host 0.0.0.0 --p 8005       # also: --host 0.0.0.0 --port 8005, -p 8005
+```
+
+Non-loopback binds print a network-exposure warning at startup; put a TLS reverse proxy in
+front for any untrusted network.
+
 Then open `http://127.0.0.1:8000`, sign in with the web login, and unlock the vault with the
 master password. The master key lives only in server memory: a restart or **Lock vault** forgets
 it until you unlock again.
@@ -162,11 +171,11 @@ upload, encryption, Range streaming, corruption handling, recovery and decryptio
 cargo test
 ```
 
-The suite has three layers (36 tests at the time of writing):
+The suite has three layers (39 tests at the time of writing):
 
 | Layer | File | What it covers |
 |---|---|---|
-| Unit (22) | `src/**` `#[cfg(test)]` | AEAD seal/open, AAD binding, KDF determinism, header format math, zeroized streaming reader, config round-trip, sandbox path rules, session expiry, throttle, SQLite store, Range parser |
+| Unit (25 = 23 lib + 2 CLI) | `src/**` `#[cfg(test)]` | AEAD seal/open, AAD binding, KDF determinism, header format math, zeroized streaming reader, config round-trip and IPv6 bind formatting, CLI `--host`/`--p` parsing and loopback detection, sandbox path rules, session expiry, throttle, SQLite store, Range parser |
 | Crypto/ops integration (6) | `tests/crypto_ops.rs` | Full container round-trip and header fields, empty files, mode restoration, no-overwrite, wrong master password, header/nonce/tag/ciphertext/chunk-reorder tampering, temp cleanup, cache bounds, temp naming, verifier checks |
 | HTTP end-to-end (8) | `tests/integration.rs` | Real Axum router driven in-process: static assets + security headers, login/logout/lock/unlock, CSRF + Origin enforcement, rate limiting, upload conflicts/limits/body caps, traversal/symlink/name rules, recursive encrypt/decrypt jobs, Range `206`/`416`, locked vault `423`, header/chunk corruption (`422` and aborted streams), recovery listing/refusal/cleanup/retry, concurrent upload race, 24 concurrent Range reads, 40 MiB large-file encryption and random-access streaming |
 

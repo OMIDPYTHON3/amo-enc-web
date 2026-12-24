@@ -30,6 +30,25 @@ fn cli() -> Command {
                 .value_name("DIR")
                 .help("Directory holding config.toml and the database"),
         )
+        .arg(
+            Arg::new("host")
+                .long("host")
+                .visible_alias("bind")
+                .value_name("ADDR")
+                .help("Bind address to listen on (default: config value, initially 127.0.0.1)"),
+        )
+        .arg(
+            Arg::new("port")
+                .short('p')
+                .long("p")
+                .visible_alias("port")
+                .value_name("PORT")
+                .value_parser(clap::value_parser!(u16).range(1..=65535))
+                .help("TCP port to listen on (default: config value, initially 8000)"),
+        )
+        .after_help(
+            "Examples:\n  amo-enc-web --setup\n  amo-enc-web --host 0.0.0.0 --p 8005\n  amo-enc-web --config",
+        )
 }
 
 fn config_path(data_dir: Option<&str>) -> std::path::PathBuf {
@@ -56,17 +75,32 @@ fn main() {
         return;
     }
     let force_setup = matches.get_flag("setup");
+    let host_override = matches.get_one::<String>("host").map(String::as_str);
+    let port_override = matches.get_one::<u16>("port").copied();
     let run = || -> anyhow::Result<()> {
         let mut cfg = if force_setup || !path.exists() {
             if !path.exists() {
                 println!("No configuration found at {}", path.display());
             }
-            setup::run_wizard(&path)?
+            // The flags also seed the wizard defaults, so an interactive
+            // `--setup --host 0.0.0.0 --p 8005` writes those values.
+            setup::run_wizard_with_defaults(
+                &path,
+                host_override.unwrap_or("127.0.0.1"),
+                port_override.unwrap_or(8000),
+            )?
         } else {
             Config::load(&path)?
         };
         if let Some(dir) = data_dir_arg {
             cfg.data_dir = std::path::PathBuf::from(dir);
+        }
+        // CLI flags always win over the saved config for this run.
+        if let Some(host) = host_override {
+            cfg.server.bind = host.to_string();
+        }
+        if let Some(port) = port_override {
+            cfg.server.port = port;
         }
         serve(cfg, path)
     };
@@ -109,7 +143,10 @@ fn serve(cfg: Config, path: std::path::PathBuf) -> anyhow::Result<()> {
         .with_target(false)
         .init();
     let router = web::build_router(app);
-    let addr: std::net::SocketAddr = cfg.bind_addr().parse()?;
+    let bind_display = cfg.bind_addr();
+    let addr: std::net::SocketAddr = bind_display
+        .parse()
+        .map_err(|e| anyhow::anyhow!("invalid bind address {}: {e}", bind_display))?;
     println!("amo-enc-web {VERSION}");
     println!("  config : {}", path.display());
     println!("  data   : {}", cfg.data_dir.display());
@@ -118,6 +155,13 @@ fn serve(cfg: Config, path: std::path::PathBuf) -> anyhow::Result<()> {
     }
     println!("  web    : http://{addr}");
     println!("  status : vault locked - log in and unlock with the master password");
+    if !is_loopback_bind(&cfg.server.bind) {
+        eprintln!(
+            "  warning: binding to {} (non-loopback) exposes amo-enc-web to the network; \
+             use a reverse proxy with TLS and restrict access",
+            cfg.server.bind
+        );
+    }
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -139,4 +183,74 @@ fn serve(cfg: Config, path: std::path::PathBuf) -> anyhow::Result<()> {
         Ok::<(), anyhow::Error>(())
     })?;
     Ok(())
+}
+
+/// True when a bind address only accepts local connections. Anything else
+/// (`0.0.0.0`, a LAN IP, a hostname other than `localhost`, ...) is exposed
+/// to the network and triggers a startup warning.
+fn is_loopback_bind(bind: &str) -> bool {
+    let trimmed = bind.trim().trim_start_matches('[').trim_end_matches(']');
+    if trimmed.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    trimmed
+        .parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_and_port_flags() {
+        let m = cli()
+            .try_get_matches_from(["amo-enc-web", "--host", "0.0.0.0", "--p", "8005"])
+            .unwrap();
+        assert_eq!(m.get_one::<String>("host").unwrap(), "0.0.0.0");
+        assert_eq!(m.get_one::<u16>("port").copied(), Some(8005));
+
+        // Long alias and short alias both work.
+        let m = cli()
+            .try_get_matches_from(["amo-enc-web", "--port", "9000"])
+            .unwrap();
+        assert_eq!(m.get_one::<u16>("port").copied(), Some(9000));
+        let m = cli()
+            .try_get_matches_from(["amo-enc-web", "--bind", "::", "-p", "443"])
+            .unwrap();
+        assert_eq!(m.get_one::<String>("host").unwrap(), "::");
+        assert_eq!(m.get_one::<u16>("port").copied(), Some(443));
+
+        // Defaults stay None so config values are preserved when flags are absent.
+        let m = cli().try_get_matches_from(["amo-enc-web"]).unwrap();
+        assert!(m.get_one::<String>("host").is_none());
+        assert!(m.get_one::<u16>("port").is_none());
+
+        // Out-of-range ports and unknown flags are rejected.
+        assert!(cli()
+            .try_get_matches_from(["amo-enc-web", "--p", "0"])
+            .is_err());
+        assert!(cli()
+            .try_get_matches_from(["amo-enc-web", "--p", "70000"])
+            .is_err());
+        assert!(cli()
+            .try_get_matches_from(["amo-enc-web", "--p", "abc"])
+            .is_err());
+    }
+
+    #[test]
+    fn loopback_detection() {
+        assert!(is_loopback_bind("127.0.0.1"));
+        assert!(is_loopback_bind("127.0.0.2"));
+        assert!(is_loopback_bind("localhost"));
+        assert!(is_loopback_bind("LOCALHOST"));
+        assert!(is_loopback_bind("::1"));
+        assert!(is_loopback_bind("[::1]"));
+        assert!(!is_loopback_bind("0.0.0.0"));
+        assert!(!is_loopback_bind("::"));
+        assert!(!is_loopback_bind("192.168.1.10"));
+        assert!(!is_loopback_bind("example.com"));
+        assert!(!is_loopback_bind(""));
+    }
 }

@@ -83,6 +83,8 @@ VER=$("$BIN" --version)
 case "$VER" in *"amo-enc-web 0.1.0"*) pass "--version prints '$VER'";; *) fail "--version output: $VER";; esac
 "$BIN" --help > "$WORK/help.txt"
 grep -q -- '--setup' "$WORK/help.txt" && pass "--help lists --setup" || fail "--help missing --setup"
+grep -q -- '--host' "$WORK/help.txt" && pass "--help lists --host" || fail "--help missing --host"
+grep -q -- '--p' "$WORK/help.txt" && pass "--help lists --p" || fail "--help missing --p"
 CFG=$("$BIN" --data-dir "$DATA" --config)
 [ "$CFG" = "$DATA/config.toml" ] && pass "--config resolves data-dir config path" || fail "--config output: $CFG"
 

@@ -156,7 +156,12 @@ impl Config {
     }
 
     pub fn bind_addr(&self) -> String {
-        format!("{}:{}", self.server.bind, self.server.port)
+        let host = self.server.bind.trim();
+        if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{}", self.server.port)
+        } else {
+            format!("{host}:{}", self.server.port)
+        }
     }
 }
 
@@ -227,5 +232,38 @@ mod tests {
         let back = Config::load(&path).unwrap();
         assert_eq!(back.allowed_roots, cfg.allowed_roots);
         assert_eq!(back.server.port, cfg.server.port);
+    }
+
+    #[test]
+    fn bind_addr_formats_ipv6_and_ipv4() {
+        let mut cfg: Config = toml::from_str(
+            r#"
+            data_dir = "/tmp/x"
+            allowed_roots = []
+            chunk_size = 1048576
+            master_verifier = "v"
+            [server]
+            bind = "127.0.0.1"
+            port = 8000
+            [auth]
+            username = "admin"
+            password_hash = "h"
+            [kdf]
+            m_kib = 1024
+            t = 1
+            p = 1
+            salt = "00"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.bind_addr(), "127.0.0.1:8000");
+        cfg.server.bind = "0.0.0.0".into();
+        cfg.server.port = 8005;
+        assert_eq!(cfg.bind_addr(), "0.0.0.0:8005");
+        cfg.server.bind = "::".into();
+        assert_eq!(cfg.bind_addr(), "[::]:8005");
+        cfg.server.bind = "[::1]".into();
+        assert_eq!(cfg.bind_addr(), "[::1]:8005");
+        assert!("[::]:8005".parse::<std::net::SocketAddr>().is_ok());
     }
 }

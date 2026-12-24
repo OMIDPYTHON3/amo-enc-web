@@ -11,6 +11,8 @@ amo-enc-web [OPTIONS]
 | `--setup` | Run the first-run setup wizard again and rewrite `config.toml`. With an existing config this generates a **new KDF salt and master verifier**; existing `.amo` files encrypted under the old config become unreadable (decrypt them first or back up the old `config.toml`). |
 | `--config` | Print the path of `config.toml` that would be used and exit. |
 | `--data-dir DIR` | Directory holding `config.toml` and the SQLite database. Overrides `$AMO_DATA_DIR` and the default. During `serve`, also overrides `data_dir` from `config.toml`. |
+| `--host ADDR` | Bind address for this run (alias `--bind`). Overrides `server.bind` from `config.toml`. Non-loopback addresses print a warning. With `--setup`, pre-fills the wizard's bind prompt. |
+| `-p`, `--p PORT` | TCP port for this run (aliases `--port`, `-p`). Overrides `server.port` from `config.toml`. With `--setup`, pre-fills the wizard's port prompt. |
 | `-h`, `--help` | Show help and exit. |
 | `-V`, `--version` | Print `amo-enc-web 0.1.0` and exit. |
 
@@ -36,6 +38,10 @@ without `--setup`.
 
 # Normal start
 ./amo-enc-web --data-dir /srv/amo
+
+# Listen on all interfaces, port 8005 (overrides config.toml for this run)
+./amo-enc-web --host 0.0.0.0 --p 8005
+# Equivalent long/short forms: --host 0.0.0.0 --port 8005, --bind 0.0.0.0 -p 8005
 
 # Print config location
 ./amo-enc-web --data-dir /srv/amo --config
@@ -90,8 +96,9 @@ disable terminal echo when stdin is a TTY). Prompts, in order, with defaults:
    - Chunk size: `1` 1 MiB — default; `2` 4 MiB; `3` 256 KiB.
 4. **Master password** — min 8 characters, confirmed twice. Used at unlock to derive
    the master key; never stored. Only an Argon2id verifier is written.
-5. **Web server** — bind address default `127.0.0.1` (non-loopback values print a
-   warning); port default `8000` (1–65535).
+5. **Web server** — bind address default `127.0.0.1` and port default `8000`
+   (1–65535). Non-loopback values print a warning. `--host` and `--p` passed together
+   with `--setup` become the prompt defaults (still overridable interactively).
 6. **Web login** — username default `admin` (min 2 chars, no `:`); password min 8
    characters, confirmed twice. Stored as an Argon2id PHC hash (64 MiB, 3 passes, 1
    lane).

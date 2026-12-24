@@ -137,6 +137,16 @@ const KDF_PROFILES: [(&str, u32, u32, u32); 3] = [
 ];
 
 pub fn run_wizard(config_path: &Path) -> anyhow::Result<Config> {
+    run_wizard_with_defaults(config_path, "127.0.0.1", 8000)
+}
+
+/// Like [`run_wizard`], but pre-fills the bind address and port prompts with
+/// the values supplied on the command line (`--host`, `--p`).
+pub fn run_wizard_with_defaults(
+    config_path: &Path,
+    default_bind: &str,
+    default_port: u16,
+) -> anyhow::Result<Config> {
     println!();
     println!("  ╭──────────────────────────────────────────────╮");
     println!("  │          amo-enc-web first-run setup         │");
@@ -204,17 +214,26 @@ pub fn run_wizard(config_path: &Path) -> anyhow::Result<Config> {
     println!();
     println!("5. Web server");
     let bind = {
-        let raw = read_line("   Bind address [127.0.0.1] (0.0.0.0 = LAN access): ");
+        let raw = read_line(&format!(
+            "   Bind address [{default_bind}] (0.0.0.0 = LAN access): "
+        ));
         if raw.is_empty() {
-            "127.0.0.1".to_string()
+            default_bind.to_string()
         } else {
             raw
         }
     };
-    if bind != "127.0.0.1" && bind != "localhost" && bind != "::1" {
+    let bind_is_loopback = {
+        let t = bind.trim().trim_start_matches('[').trim_end_matches(']');
+        t.eq_ignore_ascii_case("localhost")
+            || t.parse::<std::net::IpAddr>()
+                .map(|ip| ip.is_loopback())
+                .unwrap_or(false)
+    };
+    if !bind_is_loopback {
         println!("   WARNING: binding to {bind} exposes the app to the network.");
     }
-    let port = ask_u32("   Port", 8000, 1, 65535) as u16;
+    let port = ask_u32("   Port", default_port as u32, 1, 65535) as u16;
 
     println!();
     println!("6. Web login");
