@@ -226,6 +226,8 @@ jobs:
             marker="${spec#*:}"
             path="dist/${file_name}"
             test -f "$path"
+            # Artifacts lose the executable bit when transferred between jobs.
+            chmod +x "$path"
             test -x "$path"
             file "$path"
             file "$path" | grep -q 'ELF 64-bit'
